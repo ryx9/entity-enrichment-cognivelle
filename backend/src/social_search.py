@@ -201,18 +201,86 @@ def classify_pending_social_posts(limit: int = 12) -> dict[str, Any]:
     return {"processed": len(rows), "groq_classified": groq_done, "heuristic_fallback": fallback}
 
 
-def _search_reddit_via_router(subs: list[str], kws: list[str], query: str, limit: int) -> list[dict[str, Any]]:
-    """Fallback using configured EXA/FIRECRAWL/TAVILY search router when RSS is blocked/unavailable."""
-    mcp_src = str(MCP_DIR / "src")
-    if mcp_src not in sys.path:
-        sys.path.insert(0, mcp_src)
-    import asyncio
-    from enrichment_mcp.crawlers.google import search_google
+def _search_web_direct(query: str, max_results: int = 10) -> list[dict[str, str]]:
+    """Lightweight HTTP search using Exa, Tavily, or Firecrawl directly (no crawlee dependency)."""
+    from .delivery import _env_lookup
 
+    exa_key = _env_lookup("EXA_API_KEY")
+    if exa_key:
+        try:
+            with httpx.Client(timeout=15.0) as client:
+                r = client.post(
+                    "https://api.exa.ai/search",
+                    headers={"x-api-key": exa_key, "Content-Type": "application/json"},
+                    json={"query": query, "numResults": max_results, "contents": {"text": {"maxCharacters": 800}}},
+                )
+                r.raise_for_status()
+                results = r.json().get("results") or []
+                if results:
+                    return [
+                        {
+                            "title": str(it.get("title") or ""),
+                            "url": str(it.get("url") or ""),
+                            "snippet": str(it.get("text") or ""),
+                            "author": str(it.get("author") or ""),
+                        }
+                        for it in results
+                    ]
+        except Exception:
+            pass
+
+    tavily_key = _env_lookup("TAVILY_API_KEY")
+    if tavily_key:
+        try:
+            with httpx.Client(timeout=15.0) as client:
+                r = client.post(
+                    "https://api.tavily.com/search",
+                    json={"api_key": tavily_key, "query": query, "max_results": max_results, "search_depth": "basic"},
+                )
+                r.raise_for_status()
+                results = r.json().get("results") or []
+                if results:
+                    return [
+                        {
+                            "title": str(it.get("title") or ""),
+                            "url": str(it.get("url") or ""),
+                            "snippet": str(it.get("content") or ""),
+                            "author": "",
+                        }
+                        for it in results
+                    ]
+        except Exception:
+            pass
+
+    firecrawl_key = _env_lookup("FIRECRAWL_API_KEY")
+    if firecrawl_key:
+        with httpx.Client(timeout=15.0) as client:
+            r = client.post(
+                "https://api.firecrawl.dev/v1/search",
+                headers={"Authorization": f"Bearer {firecrawl_key}", "Content-Type": "application/json"},
+                json={"query": query, "limit": max_results},
+            )
+            r.raise_for_status()
+            results = r.json().get("data") or []
+            return [
+                {
+                    "title": str(it.get("title") or ""),
+                    "url": str(it.get("url") or ""),
+                    "snippet": str(it.get("description") or ""),
+                    "author": "",
+                }
+                for it in results
+            ]
+
+    raise RuntimeError("No search API key configured (EXA_API_KEY, TAVILY_API_KEY, or FIRECRAWL_API_KEY).")
+
+
+def _search_reddit_via_router(subs: list[str], kws: list[str], query: str, limit: int) -> list[dict[str, Any]]:
+    """Fallback using configured EXA/TAVILY/FIRECRAWL HTTP APIs when RSS is blocked/unavailable."""
     sub_clause = " OR ".join(f"site:reddit.com/r/{s}" for s in subs[:5])
-    q_text = query.strip() or "hiring OR \"looking for\" OR \"need a developer\""
+    q_text = query.strip() or 'hiring OR "looking for" OR "need a developer"'
     full_q = f"({sub_clause}) ({q_text})"
-    raw = asyncio.run(search_google(full_q, num_results=min(limit, 15)))
+    raw = _search_web_direct(full_q, max_results=min(limit, 15))
     items: list[dict[str, Any]] = []
     for r in raw or []:
         title = str(r.get("title") or "Reddit post").strip()
@@ -383,20 +451,13 @@ def search_facebook_live(
     if "facebook.com" not in fb_query.lower():
         fb_query = f"site:facebook.com/groups {fb_query}"
 
-    mcp_src = str(MCP_DIR / "src")
-    if mcp_src not in sys.path:
-        sys.path.insert(0, mcp_src)
-
     try:
-        import asyncio
-        from enrichment_mcp.crawlers.google import search_google
-
-        raw_results = asyncio.run(search_google(fb_query, num_results=max_results))
+        raw_results = _search_web_direct(fb_query, max_results=max_results)
     except Exception as exc:
         return {
             "items": [],
             "error": (
-                f"Live Facebook web search needs a search API key in mcp/.env "
+                f"Live Facebook web search needs a search API key in .env or mcp/.env "
                 f"(EXA_API_KEY, FIRECRAWL_API_KEY, or TAVILY_API_KEY). You can also "
                 f"paste Facebook group posts below to analyze & ingest immediately. ({exc})"
             ),
