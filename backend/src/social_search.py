@@ -450,18 +450,38 @@ def _search_reddit_via_rdt_cli(
         raise RuntimeError("rdt CLI (Agent-Reach Reddit backend) is not installed on PATH.")
 
     raw_posts: list[dict[str, Any]] = []
+    errors: list[str] = []
     per_sub = max(3, min(limit, 15))
     if query.strip():
-        cmd = [rdt_bin, "search", query.strip(), "--json", "--limit", str(per_sub)]
-        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=20, check=False)
-        if proc.returncode == 0 and proc.stdout.strip():
-            raw_posts.extend(_parse_rdt_json(proc.stdout))
-    else:
-        for sub in subs[:4]:
-            cmd = [rdt_bin, "sub", sub, "--json", "--limit", str(per_sub)]
+        for sub in subs[:5]:
+            cmd = [
+                rdt_bin, "search", query.strip(),
+                "-r", sub, "-s", "new", "-t", "week",
+                "-n", str(per_sub), "--json", "--full-text",
+            ]
             proc = subprocess.run(cmd, capture_output=True, text=True, timeout=20, check=False)
-            if proc.returncode == 0 and proc.stdout.strip():
-                raw_posts.extend(_parse_rdt_json(proc.stdout, default_sub=sub))
+            if proc.stdout.strip():
+                rows, err = _parse_rdt_json(proc.stdout, default_sub=sub)
+                if err:
+                    errors.append(f"r/{sub}: {err}")
+                else:
+                    raw_posts.extend(rows)
+    else:
+        for sub in subs[:5]:
+            cmd = [
+                rdt_bin, "sub", sub, "-s", "new",
+                "-n", str(per_sub), "--json", "--full-text",
+            ]
+            proc = subprocess.run(cmd, capture_output=True, text=True, timeout=20, check=False)
+            if proc.stdout.strip():
+                rows, err = _parse_rdt_json(proc.stdout, default_sub=sub)
+                if err:
+                    errors.append(f"r/{sub}: {err}")
+                else:
+                    raw_posts.extend(rows)
+
+    if not raw_posts and errors:
+        raise RuntimeError("; ".join(errors[:2]) + " (run `rdt login` to authenticate)")
 
     items: list[dict[str, Any]] = []
     for data in raw_posts[:limit]:
@@ -505,28 +525,46 @@ def _search_reddit_via_rdt_cli(
     return items
 
 
-def _parse_rdt_json(stdout: str, default_sub: str = "") -> list[dict[str, Any]]:
+def _parse_rdt_json(stdout: str, default_sub: str = "") -> tuple[list[dict[str, Any]], str | None]:
+    """Parse rdt-cli JSON output (including schema_version=1 envelope)."""
     try:
         parsed = json.loads(stdout)
     except json.JSONDecodeError:
-        return []
+        return [], "invalid JSON from rdt"
+
+    if isinstance(parsed, dict) and parsed.get("ok") is False:
+        err = parsed.get("error") or {}
+        msg = err.get("message") if isinstance(err, dict) else str(err)
+        return [], str(msg or "rdt returned ok=false")
+
+    # Unwrap schema_version=1 {"ok": true, "data": ...}
+    if isinstance(parsed, dict) and parsed.get("ok") is True and "data" in parsed:
+        parsed = parsed["data"]
+
     if isinstance(parsed, list):
         rows = [r for r in parsed if isinstance(r, dict)]
     elif isinstance(parsed, dict):
         if isinstance(parsed.get("posts"), list):
             rows = parsed["posts"]
+        elif isinstance(parsed.get("items"), list):
+            rows = parsed["items"]
         elif isinstance(parsed.get("results"), list):
             rows = parsed["results"]
         elif isinstance((parsed.get("data") or {}).get("children"), list):
-            rows = [c.get("data") for c in parsed["data"]["children"] if isinstance(c, dict) and isinstance(c.get("data"), dict)]
+            rows = [
+                c.get("data")
+                for c in parsed["data"]["children"]
+                if isinstance(c, dict) and isinstance(c.get("data"), dict)
+            ]
         else:
             rows = []
     else:
         rows = []
+
     if default_sub:
         for r in rows:
             r.setdefault("subreddit", default_sub)
-    return rows
+    return rows, None
 
 
 def search_reddit_live(

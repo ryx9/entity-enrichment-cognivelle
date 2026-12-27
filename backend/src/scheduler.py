@@ -115,12 +115,14 @@ class SocialPoller:
             self._stop_event.wait(wait_for)
 
     def status(self) -> dict[str, Any]:
+        import shutil
         return {
             "running": bool(self.enabled and self._thread and self._thread.is_alive()),
             "interval_seconds": self.interval_seconds,
             "backoff_seconds": self._backoff_seconds,
             "runs": self.runs,
             "last_run_at": self.last_run_at,
+            "rdt_installed": bool(shutil.which("rdt")),
             "reddit": {
                 "status": self.last_reddit_status,
                 "last_count": self.last_reddit_count,

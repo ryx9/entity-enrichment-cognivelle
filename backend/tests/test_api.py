@@ -448,8 +448,9 @@ class UnifiedBackendTests(unittest.TestCase):
         fake_proc = MagicMock()
         fake_proc.returncode = 0
         fake_proc.stdout = (
-            '[{"id":"rdt1","title":"[Hiring] Remote AI Engineer","body":"Paid project $3000",'
-            '"author":"alice","subreddit":"forhire","permalink":"/r/forhire/comments/rdt1/ai/"}]'
+            '{"ok":true,"schema_version":"1","data":{"posts":['
+            '{"id":"rdt1","title":"[Hiring] Remote AI Engineer","body":"Paid project $3000",'
+            '"author":"alice","subreddit":"forhire","permalink":"/r/forhire/comments/rdt1/ai/"}]}}'
         )
         with patch("shutil.which", return_value="/usr/local/bin/rdt"):
             with patch("subprocess.run", return_value=fake_proc):
