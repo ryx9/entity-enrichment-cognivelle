@@ -132,6 +132,13 @@ export const api = {
       body: JSON.stringify({ target }),
     }),
   deleteSocialPost: (id: string) => req<{ deleted: string }>(`/api/social/posts/${id}`, { method: "DELETE" }),
+  classifySocialPost: (id: string) =>
+    req<SocialPost>(`/api/social/posts/${id}/classify`, { method: "POST" }),
+  classifyPendingSocial: (limit = 12) =>
+    req<{ processed: number; groq_classified: number; heuristic_fallback: number }>("/api/social/classify-pending", {
+      method: "POST",
+      body: JSON.stringify({ limit }),
+    }),
   crawlWebsite: (url: string) =>
     req<WebsiteCrawlResult>("/api/enrichment/crawl", { method: "POST", body: JSON.stringify({ url }) }),
   launchMaps: (payload: { query: string; city: string; max_results: number }) =>

@@ -51,8 +51,22 @@ export interface OverviewData {
     sent_today: number;
     daily_cap: number;
     active_team_members: number;
+    pipeline_value?: number;
+    won_value?: number;
+    win_rate?: number;
+    avg_job_fit?: number;
+    followups_due?: number;
+    groq_classified_social?: number;
   };
   client_funnel: Record<string, number>;
+  p1_clients?: {
+    id: number;
+    name: string;
+    outreach_status: string;
+    deal_value: number;
+    priority: string;
+    next_action: string;
+  }[];
   top_jobs: JobLead[];
   recent_clients: {
     id: number;
@@ -111,6 +125,11 @@ export interface SocialPost {
   status: string;
   routed_to?: string | null;
   published_at?: string;
+  ai_classified?: number;
+  ai_track?: string;
+  ai_reason?: string;
+  ai_suggested_pitch?: string;
+  classified_by?: "groq" | "heuristic" | string;
 }
 
 export interface Business {
@@ -129,6 +148,9 @@ export interface Business {
   opportunity_score: number;
   assigned_member_id: number | null;
   assigned_member_name: string | null;
+  deal_value?: number;
+  priority?: "P1" | "P2" | "P3" | string;
+  next_action?: string;
   contact_count?: number;
   pending_followups?: number;
   updated_at: string;

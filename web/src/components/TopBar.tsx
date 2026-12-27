@@ -1,5 +1,5 @@
 import React from "react";
-import { User, Users, RefreshCw } from "lucide-react";
+import { User, Users, RefreshCw, Search } from "lucide-react";
 import type { PageId, WorkspaceMode } from "../types";
 
 const TITLES: Record<PageId, { title: string; desc: string }> = {
@@ -20,12 +20,14 @@ export function TopBar({
   mode,
   onToggleMode,
   onRefresh,
+  onOpenPalette,
   refreshing,
 }: {
   page: PageId;
   mode: WorkspaceMode;
   onToggleMode: () => void;
   onRefresh: () => void;
+  onOpenPalette?: () => void;
   refreshing: boolean;
 }) {
   const meta = TITLES[page];
@@ -36,6 +38,16 @@ export function TopBar({
         <p className="text-xs text-zinc-400 truncate">{meta.desc}</p>
       </div>
       <div className="flex items-center gap-2.5 shrink-0">
+        {onOpenPalette && (
+          <button
+            onClick={onOpenPalette}
+            className="hidden sm:inline-flex items-center gap-2 rounded-lg border border-zinc-800 bg-zinc-900/70 px-3 py-1.5 text-xs text-zinc-400 hover:text-zinc-100 hover:border-zinc-700 cursor-pointer"
+          >
+            <Search className="h-3.5 w-3.5" />
+            <span>Quick jump</span>
+            <kbd className="rounded bg-zinc-800 px-1 py-0.5 text-[10px] text-zinc-500">⌘K</kbd>
+          </button>
+        )}
         <button
           onClick={onToggleMode}
           title="Toggle between Solo and Team Mode"

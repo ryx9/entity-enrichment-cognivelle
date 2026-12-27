@@ -261,6 +261,7 @@ export function ClientCRM({
         <div className="flex gap-3 overflow-x-auto pb-3">
           {STAGES.slice(0, 7).map((stage) => {
             const col = items.filter((b) => (b.outreach_status || "New") === stage);
+            const colValue = col.reduce((sum, b) => sum + (Number(b.deal_value) || 0), 0);
             return (
               <div
                 key={stage}
@@ -273,7 +274,10 @@ export function ClientCRM({
               >
                 <div className="flex items-center justify-between px-3.5 py-2.5 border-b border-zinc-800/80">
                   <span className="text-xs font-semibold text-zinc-200">{stage}</span>
-                  <span className="text-[11px] text-zinc-500 tabular-nums">{col.length}</span>
+                  <div className="flex items-center gap-2 text-[11px] tabular-nums">
+                    {colValue > 0 && <span className="text-emerald-400 font-medium">${colValue.toLocaleString()}</span>}
+                    <span className="text-zinc-500">{col.length}</span>
+                  </div>
                 </div>
                 <div className="p-2.5 space-y-2 overflow-y-auto flex-1">
                   {col.map((b) => (
@@ -288,9 +292,18 @@ export function ClientCRM({
                         <div className="text-xs font-semibold text-zinc-100 truncate">{b.name}</div>
                         <ScorePill score={b.lead_score || b.opportunity_score} />
                       </div>
-                      <div className="mt-1 text-[11px] text-zinc-500 truncate">{b.location || b.source}</div>
+                      <div className="mt-1 flex items-center justify-between text-[11px] text-zinc-500">
+                        <span className="truncate">{b.location || b.source}</span>
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          {b.priority === "P1" && <span className="text-rose-400 font-semibold">P1</span>}
+                          {(b.deal_value || 0) > 0 && <span className="text-emerald-400 tabular-nums">${(b.deal_value || 0).toLocaleString()}</span>}
+                        </div>
+                      </div>
+                      {b.next_action && (
+                        <div className="mt-1.5 text-[10px] text-indigo-300/90 truncate">→ {b.next_action}</div>
+                      )}
                       {mode === "team" && b.assigned_member_name && (
-                        <div className="mt-2 text-[10px] text-emerald-400/90">Assigned: {b.assigned_member_name}</div>
+                        <div className="mt-1.5 text-[10px] text-emerald-400/90">Assigned: {b.assigned_member_name}</div>
                       )}
                     </div>
                   ))}
@@ -402,6 +415,38 @@ export function ClientCRM({
                 <label className="label">Phone</label>
                 <input className="input text-xs" defaultValue={selected.phone || ""} onBlur={(e) => handleUpdate(selected.id, { phone: e.target.value })} />
               </div>
+              <div>
+                <label className="label">Est. Deal Value ($)</label>
+                <input
+                  className="input text-xs"
+                  type="number"
+                  min={0}
+                  defaultValue={selected.deal_value || 0}
+                  onBlur={(e) => handleUpdate(selected.id, { deal_value: Number(e.target.value) || 0 })}
+                />
+              </div>
+              <div>
+                <label className="label">Priority</label>
+                <select
+                  className="input text-xs"
+                  value={selected.priority || "P2"}
+                  onChange={(e) => handleUpdate(selected.id, { priority: e.target.value })}
+                >
+                  <option value="P1">P1 — Critical</option>
+                  <option value="P2">P2 — Normal</option>
+                  <option value="P3">P3 — Low</option>
+                </select>
+              </div>
+            </div>
+
+            <div>
+              <label className="label">Next Action</label>
+              <input
+                className="input text-xs"
+                placeholder="e.g. Send tailored Loom demo by Friday"
+                defaultValue={selected.next_action || ""}
+                onBlur={(e) => handleUpdate(selected.id, { next_action: e.target.value })}
+              />
             </div>
 
             <div>

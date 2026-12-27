@@ -12,6 +12,8 @@ import {
   Download,
   CheckCircle2,
   AlertCircle,
+  Sparkles,
+  Copy,
 } from "lucide-react";
 import { api } from "../api";
 import type { SocialPost, WebsiteCrawlResult } from "../types";
@@ -189,6 +191,39 @@ export function SocialSearch({
     try {
       await api.deleteSocialPost(id);
       setPosts((prev) => prev.filter((p) => p.id !== id));
+      onStatsChange();
+    } catch (e) {
+      notify("error", (e as Error).message);
+    }
+  };
+
+  const handleClassifyPending = async () => {
+    setLoading(true);
+    try {
+      const res = await api.classifyPendingSocial(12);
+      notify(
+        res.groq_classified > 0 ? "success" : "info",
+        `Classified ${res.processed} posts (${res.groq_classified} via Groq, ${res.heuristic_fallback} heuristic)`,
+      );
+      await loadPosts();
+      onStatsChange();
+    } catch (e) {
+      notify("error", (e as Error).message);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleClassifyOne = async (id: string) => {
+    try {
+      const updated = await api.classifySocialPost(id);
+      setPosts((prev) => prev.map((p) => (p.id === id ? updated : p)));
+      notify(
+        updated.classified_by === "groq" ? "success" : "info",
+        updated.classified_by === "groq"
+          ? `Groq classified: ${updated.ai_track || "lead"} (${updated.intent_score})`
+          : updated.ai_reason || "Heuristic score kept",
+      );
       onStatsChange();
     } catch (e) {
       notify("error", (e as Error).message);
@@ -380,6 +415,9 @@ export function SocialSearch({
           ))}
         </div>
         <div className="flex items-center gap-2">
+          <button onClick={handleClassifyPending} disabled={loading} className="btn-secondary text-xs py-1 px-2.5">
+            <Sparkles className="h-3.5 w-3.5 text-purple-400" /> Classify w/ Groq
+          </button>
           <a href="/api/export/social" className="btn-ghost text-xs py-1 px-2 border border-zinc-800">
             <Download className="h-3.5 w-3.5" /> CSV
           </a>
@@ -404,6 +442,19 @@ export function SocialSearch({
                     <span className="text-xs text-zinc-400">{p.community}</span>
                     {p.author && <span className="text-xs text-zinc-600">by {p.author}</span>}
                     <StatusBadge status={p.intent_label} />
+                    {p.classified_by === "groq" ? (
+                      <span className="badge bg-purple-500/15 text-purple-300 border border-purple-500/30">
+                        <Sparkles className="h-2.5 w-2.5" /> Groq · {p.ai_track || "verified"}
+                      </span>
+                    ) : (
+                      <button
+                        onClick={() => handleClassifyOne(p.id)}
+                        className="badge bg-zinc-800/80 text-zinc-400 border border-zinc-700/70 hover:text-purple-300 cursor-pointer"
+                        title="Run Groq BD classification"
+                      >
+                        heuristic · classify
+                      </button>
+                    )}
                   </div>
                   <h3 className="mt-1.5 text-sm font-semibold text-zinc-100 flex items-center gap-1.5">
                     <span>{p.title}</span>
@@ -418,6 +469,32 @@ export function SocialSearch({
               </div>
 
               {p.body && <p className="text-xs text-zinc-400 line-clamp-3 leading-relaxed">{p.body}</p>}
+
+              {(p.ai_reason || p.ai_suggested_pitch) && (
+                <div className="rounded-lg border border-purple-500/20 bg-purple-500/5 px-3 py-2 text-xs space-y-1">
+                  {p.ai_reason && (
+                    <div className="text-zinc-300">
+                      <span className="text-purple-300 font-medium">BD insight: </span>
+                      {p.ai_reason}
+                    </div>
+                  )}
+                  {p.ai_suggested_pitch && (
+                    <div className="flex items-start justify-between gap-2 text-zinc-400">
+                      <span className="italic line-clamp-2">“{p.ai_suggested_pitch}”</span>
+                      <button
+                        onClick={() => {
+                          navigator.clipboard?.writeText(p.ai_suggested_pitch || "");
+                          notify("success", "Suggested opener copied");
+                        }}
+                        className="btn-ghost p-1 text-purple-300 shrink-0"
+                        title="Copy suggested opener"
+                      >
+                        <Copy className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                  )}
+                </div>
+              )}
 
               <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-zinc-800/70">
                 <div className="flex flex-wrap gap-1.5">

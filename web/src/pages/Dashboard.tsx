@@ -114,6 +114,65 @@ export function Dashboard({
         })}
       </div>
 
+      {/* Enterprise Solo BD Metrics Strip */}
+      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">
+        <div className="rounded-xl border border-zinc-800/80 bg-zinc-900/40 px-4 py-3">
+          <div className="text-[11px] text-zinc-500">Active Pipeline</div>
+          <div className="text-lg font-semibold text-emerald-300 tabular-nums mt-0.5">
+            ${(kpis.pipeline_value || 0).toLocaleString()}
+          </div>
+        </div>
+        <div className="rounded-xl border border-zinc-800/80 bg-zinc-900/40 px-4 py-3">
+          <div className="text-[11px] text-zinc-500">Closed Won</div>
+          <div className="text-lg font-semibold text-zinc-100 tabular-nums mt-0.5">
+            ${(kpis.won_value || 0).toLocaleString()}
+          </div>
+        </div>
+        <div className="rounded-xl border border-zinc-800/80 bg-zinc-900/40 px-4 py-3">
+          <div className="text-[11px] text-zinc-500">Win Rate</div>
+          <div className="text-lg font-semibold text-indigo-300 tabular-nums mt-0.5">{kpis.win_rate || 0}%</div>
+        </div>
+        <div className="rounded-xl border border-zinc-800/80 bg-zinc-900/40 px-4 py-3">
+          <div className="text-[11px] text-zinc-500">Avg Job Fit</div>
+          <div className="text-lg font-semibold text-amber-300 tabular-nums mt-0.5">{kpis.avg_job_fit || 0}</div>
+        </div>
+        <div className="rounded-xl border border-zinc-800/80 bg-zinc-900/40 px-4 py-3">
+          <div className="text-[11px] text-zinc-500">Groq Verified / Follow-ups</div>
+          <div className="text-lg font-semibold text-sky-300 tabular-nums mt-0.5">
+            {kpis.groq_classified_social || 0} / {kpis.followups_due || 0}
+          </div>
+        </div>
+      </div>
+
+      {/* Priority P1 Action Queue */}
+      {(data.p1_clients || []).length > 0 && (
+        <div className="card p-5">
+          <div className="flex items-center justify-between mb-3">
+            <h2 className="text-sm font-semibold text-zinc-100">Priority Deals — Do Next</h2>
+            <button onClick={() => onNavigate("clients")} className="text-xs text-indigo-400 hover:text-indigo-300 cursor-pointer">
+              Open CRM →
+            </button>
+          </div>
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-2.5">
+            {(data.p1_clients || []).map((c) => (
+              <div key={c.id} className="rounded-lg border border-zinc-800 bg-zinc-950/70 p-3 flex flex-col justify-between gap-1.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-semibold text-zinc-100 truncate">{c.name}</span>
+                  <span className={`badge ${c.priority === "P1" ? "bg-rose-500/15 text-rose-300 border border-rose-500/30" : "bg-zinc-800 text-zinc-400"}`}>
+                    {c.priority}
+                  </span>
+                </div>
+                <div className="flex items-center justify-between text-[11px] text-zinc-400">
+                  <span>{c.outreach_status}</span>
+                  {c.deal_value > 0 && <span className="text-emerald-400 font-medium tabular-nums">${c.deal_value.toLocaleString()}</span>}
+                </div>
+                {c.next_action && <div className="text-[11px] text-indigo-300/90 truncate">→ {c.next_action}</div>}
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
       {/* Quick actions + Daily send cap + Environment readiness */}
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
         <div className="card p-5 lg:col-span-2">

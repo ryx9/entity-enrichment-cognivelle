@@ -3,6 +3,7 @@ import { api } from "./api";
 import type { OverviewData, PageId, TeamMember, WorkspaceMode, WorkspaceSettings } from "./types";
 import { Sidebar } from "./components/Sidebar";
 import { TopBar } from "./components/TopBar";
+import { CommandPalette } from "./components/CommandPalette";
 import { ToastContainer, type ToastMessage } from "./components/Toast";
 import { Dashboard } from "./pages/Dashboard";
 import { JobsHub } from "./pages/JobsHub";
@@ -21,7 +22,21 @@ export function App() {
   const [settings, setSettings] = useState<WorkspaceSettings | null>(null);
   const [team, setTeam] = useState<TeamMember[]>([]);
   const [refreshing, setRefreshing] = useState(false);
+  const [paletteOpen, setPaletteOpen] = useState(false);
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        setPaletteOpen((v) => !v);
+      } else if (e.key === "Escape") {
+        setPaletteOpen(false);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
 
   const notify = useCallback((kind: "success" | "error" | "info", text: string) => {
     const id = Date.now() + Math.random();
@@ -75,6 +90,7 @@ export function App() {
           mode={mode}
           onToggleMode={() => handleModeChange(mode === "solo" ? "team" : "solo")}
           onRefresh={refreshAll}
+          onOpenPalette={() => setPaletteOpen(true)}
           refreshing={refreshing}
         />
         <main className="flex-1 overflow-y-auto p-6">
@@ -105,6 +121,12 @@ export function App() {
           {page === "system" && <SystemPage notify={notify} onStatsChange={refreshAll} />}
         </main>
       </div>
+      <CommandPalette
+        open={paletteOpen}
+        onClose={() => setPaletteOpen(false)}
+        onNavigate={setPage}
+        onToggleMode={() => handleModeChange(mode === "solo" ? "team" : "solo")}
+      />
       <ToastContainer toasts={toasts} onDismiss={(id) => setToasts((prev) => prev.filter((t) => t.id !== id))} />
     </div>
   );
