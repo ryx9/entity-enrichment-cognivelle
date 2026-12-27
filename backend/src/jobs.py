@@ -206,6 +206,46 @@ def poll_sources(sources: list[str] | None = None) -> dict[str, Any]:
     return {"polled_at": now_iso(), "results": summary}
 
 
+_NON_DEV_TITLE_RE = re.compile(
+    r"\b("
+    r"account executive|sales|marketing|paid search|recruiter|talent acquisition|human resources|\bhr\b|"
+    r"customer support|support specialist|customer success|legal|counsel|attorney|"
+    r"finance|accountant|accounting|audit|bookkeeper|payroll|copywriter|content writer|seo|"
+    r"social media|community manager|office manager|executive assistant|receptionist|"
+    r"project manager|product manager|scrum master|business analyst|operations manager|"
+    r"incident and security|security operations|soc analyst|network administrator|network engineer|"
+    r"systems admin|sysadmin|monitoring engineer|implementation engineer|identity threat|"
+    r"video editor|graphic designer|ui/ux designer|ux researcher|nurse|therapist|teacher|tutor|"
+    r"planner|solutions specialist|reliability engineer"
+    r")\b",
+    re.I,
+)
+
+_SENIOR_TITLE_RE = re.compile(
+    r"\b("
+    r"senior|sr\.?|staff|principal|lead|manager|director|vp|vice president|"
+    r"head of|chief|cto|ceo|coo|architect|founding|distinguished|fellow|"
+    r"level\s*[3-9]|ii|iii|iv|v\b|mid[-\s]?senior|experienced"
+    r")\b",
+    re.I,
+)
+
+_HIGH_YOE_RE = re.compile(
+    r"\b(?:[3-9]|1[0-9])\s*\+?\s*(?:years?|yrs?)(?:\s+of)?\s+(?:experience|exp|in|building|working|software|engineering|ml|ai|python|javascript|typescript|react)",
+    re.I,
+)
+
+_ENTRY_DEV_TITLE_RE = re.compile(
+    r"\b("
+    r"ai|ml|machine learning|deep learning|data scien|llm|nlp|computer vision|mlops|rag|agentic|"
+    r"software|developer|programmer|coder|full[\s-]?stack|front[\s-]?end|back[\s-]?end|"
+    r"web dev|python|typescript|javascript|react|next\.?js|fastapi|django|node\.?js|golang|rust|java|"
+    r"ml engineer|ai engineer|software engineer|backend engineer|frontend engineer|data engineer"
+    r")\b",
+    re.I,
+)
+
+
 def score_heuristic(
     role: str,
     company: str,
@@ -214,10 +254,11 @@ def score_heuristic(
     source: str,
     settings: dict[str, Any],
 ) -> tuple[int, str, str, str, int]:
-    """Fast, deterministic fit score + CV routing (works with zero API keys!)."""
+    """Strict beginner/entry-level AI/ML & Software Development fit scorer."""
     role_kw = settings.get("role_keywords") or {}
     title_l = (role or "").lower()
     body_l = f"{company} {role} {text} {location}".lower()
+    early_only = bool(settings.get("target_early_career", True))
 
     best_cv = "general"
     best_hits: list[str] = []
@@ -232,37 +273,70 @@ def score_heuristic(
             best_cv = cv_type
             best_hits = (title_hits + body_hits)[:6]
 
-    score = 35 + min(40, best_weight * 5)
+    # Hard gate 1: reject non-dev / non-AI/ML roles
+    is_dev_title = bool(_ENTRY_DEV_TITLE_RE.search(title_l))
+    if _NON_DEV_TITLE_RE.search(title_l):
+        return (
+            12,
+            "Rejected: non-development / non-AI/ML role",
+            best_cv,
+            "Role outside AI/ML or software development",
+            0,
+        )
+    if not is_dev_title:
+        return (
+            20,
+            "Rejected: title does not match AI/ML or software development",
+            best_cv,
+            "Weak dev/AI/ML relevance",
+            0,
+        )
+
+    # Hard gate 2: strictly beginner / entry-level when target_early_career is enabled
+    if early_only:
+        senior_match = _SENIOR_TITLE_RE.search(title_l)
+        if senior_match:
+            return (
+                18,
+                f"Rejected: senior/lead title ('{senior_match.group(0).strip()}') — entry-level filter active",
+                best_cv,
+                f"Filtered out senior role (would route to {best_cv})",
+                1,
+            )
+        yoe_match = _HIGH_YOE_RE.search(text or "")
+        if yoe_match:
+            return (
+                24,
+                f"Rejected: requires 3+ years experience ('{yoe_match.group(0).strip()[:40]}')",
+                best_cv,
+                f"Filtered out 3+ YOE requirement (would route to {best_cv})",
+                1,
+            )
+
+    score = 42 + min(38, best_weight * 5)
     reasons: list[str] = []
 
     if best_hits:
         reasons.append(f"Matched {best_cv}: {', '.join(best_hits[:4])}")
     else:
-        reasons.append("Weak keyword overlap")
+        reasons.append("Matched dev/AI/ML title")
 
     is_remote = 1
     remote_signals = ("remote", "worldwide", "anywhere", "global", "async", "wfh", "distributed")
     if any(s in body_l for s in remote_signals) or source in ("remoteok", "wwr", "remotive", "himalayas", "jobicy", "manual"):
         score += 12
-        reasons.append("Remote signal found")
+        reasons.append("Remote eligible")
     else:
         is_remote = 0
-        score -= 12
+        score -= 15
         reasons.append("No explicit remote signal")
 
-    if settings.get("target_early_career"):
-        if re.search(r"\b(staff|principal|director|vp|head of|architect)\b", title_l):
-            score -= 22
-            reasons.append("Senior/executive title penalty")
-        elif re.search(r"\b(senior|sr\.)\b", title_l):
-            score -= 12
-            reasons.append("Senior title penalty")
-        elif re.search(r"\b(junior|jr\.?|intern|entry|associate|new grad|early career)\b", title_l):
-            score += 10
-            reasons.append("Early-career friendly")
+    if early_only and re.search(r"\b(junior|jr\.?|intern|internship|entry|associate|new grad|early career|graduate|trainee|apprentice)\b", f"{title_l} {text[:400].lower()}"):
+        score += 12
+        reasons.append("Beginner / entry-level match")
 
     score = max(0, min(100, score))
-    cv_reason = f"Selected {best_cv} CV based on {', '.join(best_hits[:3]) or 'general fallback'}"
+    cv_reason = f"Selected {best_cv} CV based on {', '.join(best_hits[:3]) or 'dev/AI title'}"
     return score, "; ".join(reasons), best_cv, cv_reason, is_remote
 
 

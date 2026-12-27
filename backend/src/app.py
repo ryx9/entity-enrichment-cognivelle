@@ -25,6 +25,7 @@ from . import (
     jobs,
     legacy_import,
     outreach,
+    scheduler,
     services,
     settings,
     social_search,
@@ -37,7 +38,13 @@ WEB_DIST = REPO_DIR / "web" / "dist"
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     init_unified_db()
-    yield
+    import os
+    if os.getenv("DISABLE_BACKGROUND_POLLER") != "1":
+        scheduler.poller.start()
+    try:
+        yield
+    finally:
+        scheduler.poller.stop()
 
 
 app = FastAPI(title="Cognivelle Command Center API", version="2.0.0", lifespan=lifespan)
@@ -291,6 +298,28 @@ def classify_social_post(post_id: str) -> dict[str, Any]:
 def classify_pending_social(payload: dict[str, Any] | None = None) -> dict[str, Any]:
     limit = int((payload or {}).get("limit", 12))
     return social_search.classify_pending_social_posts(limit=limit)
+
+
+# --- Built-in Persistent Reddit & Facebook Poller ---
+@app.get("/api/social/poller")
+def get_social_poller_status() -> dict[str, Any]:
+    return scheduler.poller.status()
+
+
+@app.post("/api/social/poller/start")
+def start_social_poller(payload: dict[str, Any] | None = None) -> dict[str, Any]:
+    interval = (payload or {}).get("interval_seconds")
+    return scheduler.poller.start(interval_seconds=int(interval) if interval else None)
+
+
+@app.post("/api/social/poller/stop")
+def stop_social_poller() -> dict[str, Any]:
+    return scheduler.poller.stop()
+
+
+@app.post("/api/social/poller/run-now")
+def run_social_poller_now() -> dict[str, Any]:
+    return scheduler.poller.run_once()
 
 
 # --- Enrichment, Website Crawler & Google Maps Discovery ---

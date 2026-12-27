@@ -16,6 +16,7 @@ class UnifiedBackendTests(unittest.TestCase):
         self._tmp = tempfile.TemporaryDirectory()
         self.db_path = Path(self._tmp.name) / "test_unified.sqlite3"
         os.environ["COGNIVELLE_DB_PATH"] = str(self.db_path)
+        os.environ["DISABLE_BACKGROUND_POLLER"] = "1"
 
         from backend.src.app import app
         from backend.src.db import init_unified_db
@@ -300,6 +301,73 @@ class UnifiedBackendTests(unittest.TestCase):
         filtered = self.client.get("/api/jobs?apply_channel=cognivelle").json()
         self.assertEqual(filtered["total"], 1)
         self.assertEqual(filtered["items"][0]["company"], "StartupXYZ")
+
+    def test_strict_entry_level_ai_ml_dev_filter(self) -> None:
+        # Senior AI title -> must be rejected
+        sr = self.client.post(
+            "/api/jobs",
+            json={
+                "company": "CrowdStrike",
+                "role": "Sr. Data Scientist II, Applied AI/ML (Remote)",
+                "source": "remoteok",
+                "location": "Remote",
+                "notes": "Senior role building ML models.",
+            },
+        ).json()
+        self.assertLess(sr["fit"], 58)
+        self.assertIn("senior", sr["score_reason"].lower())
+
+        # Non-dev role -> must be rejected
+        sales = self.client.post(
+            "/api/jobs",
+            json={
+                "company": "SaaSCo",
+                "role": "Account Executive (Remote)",
+                "source": "remoteok",
+                "location": "Remote",
+                "notes": "Sell SaaS subscriptions.",
+            },
+        ).json()
+        self.assertLess(sales["fit"], 58)
+        self.assertIn("non-development", sales["score_reason"].lower())
+
+        # 5+ YOE requirement in description -> must be rejected
+        yoe = self.client.post(
+            "/api/jobs",
+            json={
+                "company": "BigTech",
+                "role": "Python Developer",
+                "source": "remoteok",
+                "location": "Remote",
+                "notes": "Requires 5+ years of experience in Python and FastAPI.",
+            },
+        ).json()
+        self.assertLess(yoe["fit"], 58)
+        self.assertIn("3+ years", yoe["score_reason"].lower())
+
+        # Junior / entry-level AI/ML role -> must pass!
+        jr = self.client.post(
+            "/api/jobs",
+            json={
+                "company": "StartupAI",
+                "role": "Junior AI/ML Engineer",
+                "source": "remoteok",
+                "location": "Remote worldwide",
+                "notes": "Python, PyTorch, RAG, LangGraph. 0-1 years experience welcome.",
+                "contact_email": "jobs@startupai.test",
+            },
+        ).json()
+        self.assertGreaterEqual(jr["fit"], 58)
+        self.assertEqual(jr["status"], "Qualified")
+        self.assertEqual(jr["cv"], "ai_ml")
+
+    def test_poller_status_endpoint(self) -> None:
+        r = self.client.get("/api/social/poller")
+        self.assertEqual(r.status_code, 200)
+        data = r.json()
+        self.assertIn("running", data)
+        self.assertIn("reddit", data)
+        self.assertIn("facebook", data)
 
 
 if __name__ == "__main__":
