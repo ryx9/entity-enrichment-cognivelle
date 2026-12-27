@@ -54,7 +54,7 @@ export function Dashboard({
     {
       label: "Remote Jobs",
       value: kpis.jobs_total,
-      sub: `${kpis.jobs_qualified} qualified · ${kpis.jobs_no_email} no email`,
+      sub: `${kpis.jobs_personal || 0} personal · ${kpis.jobs_cognivelle || 0} Cognivelle`,
       icon: Briefcase,
       color: "text-indigo-400",
       page: "jobs" as PageId,

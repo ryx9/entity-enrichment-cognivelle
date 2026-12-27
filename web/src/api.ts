@@ -79,6 +79,8 @@ export const api = {
       body: JSON.stringify({ note, use_ai: useAi }),
     }),
   deleteJob: (id: string) => req<{ deleted: string }>(`/api/jobs/${id}`, { method: "DELETE" }),
+  classifyJob: (id: string, useAi = true) =>
+    req<JobLead>(`/api/jobs/${id}/classify`, { method: "POST", body: JSON.stringify({ use_ai: useAi }) }),
   batchDraftJobs: (limit = 10, useAi = false) =>
     req<{ drafted: number }>("/api/jobs/batch-draft", {
       method: "POST",

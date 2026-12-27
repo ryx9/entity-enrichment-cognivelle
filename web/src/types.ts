@@ -41,6 +41,8 @@ export interface OverviewData {
     jobs_total: number;
     jobs_qualified: number;
     jobs_no_email: number;
+    jobs_personal?: number;
+    jobs_cognivelle?: number;
     startups_total: number;
     social_posts: number;
     social_high_intent: number;
@@ -101,6 +103,10 @@ export interface JobLead {
   score_reason?: string | null;
   cv_reason?: string | null;
   is_remote?: number | null;
+  apply_channel?: "personal" | "cognivelle" | "" | string;
+  engagement_type?: string;
+  channel_reason?: string;
+  classified_by?: string;
   created_at?: string;
 }
 
