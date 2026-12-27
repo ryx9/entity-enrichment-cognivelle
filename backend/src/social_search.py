@@ -210,7 +210,12 @@ def search_reddit_live(
     save: bool = True,
 ) -> dict[str, Any]:
     settings = get_workspace_settings()
-    subs = [s.strip().lstrip("r/") for s in (subreddits or settings.get("reddit_subreddits", ["forhire", "remotejs"])) if s.strip()][:10]
+    subs = [
+        re.sub(r"^/?r/", "", s.strip(), flags=re.I)
+        for s in (subreddits or settings.get("reddit_subreddits", ["forhire", "remotejs"]))
+        if s.strip()
+    ][:10]
+    subs = [s for s in subs if s]
     kws = [k.strip() for k in (keywords or settings.get("reddit_keywords", ["hiring", "developer"])) if k.strip()]
     if not subs:
         return {"items": [], "error": "Provide at least one subreddit"}
