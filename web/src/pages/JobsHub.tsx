@@ -63,7 +63,7 @@ export function JobsHub({
         source: tab === "manual" ? "manual" : sourceFilter,
         cv: cvFilter,
         apply_channel: channelFilter,
-        min_fit: tab === "relevant" ? 58 : undefined,
+        min_fit: tab === "relevant" ? 72 : undefined,
         status: tab === "qualified" ? "Qualified" : tab === "no_email" ? "No contact email" : "",
         owner_member_id: ownerFilter ? Number(ownerFilter) : undefined,
         limit: 120,
@@ -191,7 +191,7 @@ export function JobsHub({
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-1 rounded-lg bg-zinc-900 border border-zinc-800 p-1">
           {[
-            { id: "relevant", label: "Relevant (58+)" },
+            { id: "relevant", label: "High Quality (72+)" },
             { id: "qualified", label: "Has Email" },
             { id: "no_email", label: "Apply on Source" },
             { id: "manual", label: "Manual" },

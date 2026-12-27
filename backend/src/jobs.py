@@ -177,7 +177,7 @@ def _fetch_source(http: JobHTTP, settings: dict[str, Any], source: str):
     return adapters[source](http)
 
 
-def poll_sources(sources: list[str] | None = None) -> dict[str, Any]:
+def poll_sources(sources: list[str] | None = None, max_per_source: int = 12) -> dict[str, Any]:
     settings = get_workspace_settings()
     targets = sources or settings.get("enabled_sources", ["hn", "remoteok", "wwr"])
     targets = [s for s in dict.fromkeys(targets) if s in ALL_SOURCES]
@@ -199,7 +199,7 @@ def poll_sources(sources: list[str] | None = None) -> dict[str, Any]:
                 if src == "product_hunt" and not os.getenv("PRODUCT_HUNT_TOKEN"):
                     summary[src] = {"skipped": 1, "reason": "PRODUCT_HUNT_TOKEN not set"}
                     continue
-                leads = list(_fetch_source(http, settings, src))
+                leads = list(_fetch_source(http, settings, src))[:max_per_source]
                 with get_conn() as conn:
                     for lead in leads:
                         if lead.expires_at is not None and lead.expires_at <= now_ts:

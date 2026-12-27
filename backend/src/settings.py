@@ -20,7 +20,7 @@ DEFAULT_WORKSPACE_SETTINGS: dict[str, Any] = {
     "auto_assign_team": True,
     "candidate_country": "PK",
     "target_early_career": True,
-    "fit_threshold": 58,
+    "fit_threshold": 72,
     "daily_send_cap": 15,
     "auto_send_enabled": False,
     "follow_up_delay_days": 6,

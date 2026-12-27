@@ -27,7 +27,7 @@ def run_unified_pipeline(
     poll_jobs: bool = True,
     screen_jobs: bool = True,
     auto_draft: bool = True,
-    auto_draft_limit: int = 10,
+    auto_draft_limit: int = 5,
     include_reddit: bool = False,
     include_facebook: bool = True,
     use_ai_drafts: bool = False,
@@ -125,7 +125,7 @@ def run_unified_pipeline(
         if readiness.get("search_router"):
             queries = settings.get("facebook_queries") or []
             if queries:
-                fb = search_facebook_live(query=queries[0], keywords=settings.get("reddit_keywords"), max_results=8, save=True)
+                fb = search_facebook_live(query=queries[0], keywords=settings.get("reddit_keywords"), max_results=5, save=True)
                 stages["facebook"] = {
                     "ok": not fb.get("error"),
                     "fetched": fb.get("count", 0),

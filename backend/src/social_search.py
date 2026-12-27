@@ -783,8 +783,13 @@ def search_facebook_live(
                 groq_count += 1
 
     if save and items:
+        # Only persist quality leads (drop low-intent / skip noise before hitting the DB)
+        quality_items = [
+            it for it in items
+            if it.get("intent_label") != "low" and int(it.get("intent_score", 0)) >= 55
+        ]
         with get_conn() as conn:
-            for item in items:
+            for item in quality_items:
                 conn.execute(
                     """INSERT OR IGNORE INTO social_posts
                        (id, platform, community, title, body, author, url, matched_keywords,
@@ -810,6 +815,7 @@ def search_facebook_live(
                         item.get("classified_by", "heuristic"),
                     ),
                 )
+    items = [it for it in items if it.get("intent_label") != "low" and int(it.get("intent_score", 0)) >= 55]
     items.sort(key=lambda x: x["intent_score"], reverse=True)
     return {"items": items, "count": len(items), "groq_classified": groq_count, "query": fb_query, "error": None}
 
