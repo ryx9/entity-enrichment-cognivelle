@@ -201,6 +201,46 @@ def classify_pending_social_posts(limit: int = 12) -> dict[str, Any]:
     return {"processed": len(rows), "groq_classified": groq_done, "heuristic_fallback": fallback}
 
 
+def _search_reddit_via_router(subs: list[str], kws: list[str], query: str, limit: int) -> list[dict[str, Any]]:
+    """Fallback using configured EXA/FIRECRAWL/TAVILY search router when RSS is blocked/unavailable."""
+    mcp_src = str(MCP_DIR / "src")
+    if mcp_src not in sys.path:
+        sys.path.insert(0, mcp_src)
+    import asyncio
+    from enrichment_mcp.crawlers.google import search_google
+
+    sub_clause = " OR ".join(f"site:reddit.com/r/{s}" for s in subs[:5])
+    q_text = query.strip() or "hiring OR \"looking for\" OR \"need a developer\""
+    full_q = f"({sub_clause}) ({q_text})"
+    raw = asyncio.run(search_google(full_q, num_results=min(limit, 15)))
+    items: list[dict[str, Any]] = []
+    for r in raw or []:
+        title = str(r.get("title") or "Reddit post").strip()
+        url = str(r.get("url") or r.get("link") or "").strip()
+        body = str(r.get("snippet") or r.get("content") or title).strip()[:2000]
+        sub_match = re.search(r"/r/([^/]+)/", url, re.I)
+        community = f"r/{sub_match.group(1)}" if sub_match else f"r/{subs[0]}"
+        score, label, matched = _score_social_intent(f"{title} {body}", kws)
+        post_id = "rd_" + hashlib.sha256((url or title).encode("utf-8")).hexdigest()[:16]
+        items.append(
+            {
+                "id": post_id,
+                "platform": "reddit",
+                "community": community,
+                "title": title,
+                "body": body,
+                "author": "",
+                "url": url,
+                "matched_keywords": matched,
+                "intent_score": score,
+                "intent_label": label,
+                "status": "new",
+                "published_at": now_iso(),
+            }
+        )
+    return items
+
+
 def search_reddit_live(
     subreddits: list[str] | None = None,
     keywords: list[str] | None = None,
@@ -237,45 +277,54 @@ def search_reddit_live(
 
     items: list[dict[str, Any]] = []
     error: str | None = None
+    via = "rss"
     try:
         with httpx.Client(headers={"User-Agent": _USER_AGENT}, timeout=12.0, follow_redirects=True) as client:
             resp = client.get(url, params=params)
-            if resp.status_code == 429:
-                hint = (
-                    " Set REDDIT_RSS_BASE_URL to your self-hosted redditapis/reddit-rss instance to avoid Reddit 429 rate limits."
-                    if "reddit.com" in base_url
-                    else ""
-                )
-                return {"items": [], "error": f"Reddit rate limit reached (429). Wait a moment and retry.{hint}"}
-            resp.raise_for_status()
-            feed = feedparser.parse(resp.content)
-            for entry in feed.entries[:limit]:
-                title = _clean_html(getattr(entry, "title", ""))
-                body = _clean_html(getattr(entry, "summary", "") or getattr(entry, "description", ""))
-                link = str(getattr(entry, "link", "") or "")
-                author = str(getattr(entry, "author", "") or "").replace("/u/", "")
-                sub_match = re.search(r"/r/([^/]+)/", link, re.I)
-                community = f"r/{sub_match.group(1)}" if sub_match else f"r/{subs[0]}"
-                score, label, matched = _score_social_intent(f"{title} {body}", kws)
-                post_id = "rd_" + hashlib.sha256((link or title).encode("utf-8")).hexdigest()[:16]
-                published_at = str(getattr(entry, "published", "") or now_iso())
-                item = {
-                    "id": post_id,
-                    "platform": "reddit",
-                    "community": community,
-                    "title": title,
-                    "body": body,
-                    "author": author,
-                    "url": link,
-                    "matched_keywords": matched,
-                    "intent_score": score,
-                    "intent_label": label,
-                    "status": "new",
-                    "published_at": published_at,
-                }
-                items.append(item)
+            if resp.status_code in (429, 403, 404):
+                error = f"RSS returned {resp.status_code} from {base_url}"
+            else:
+                resp.raise_for_status()
+                feed = feedparser.parse(resp.content)
+                for entry in feed.entries[:limit]:
+                    title = _clean_html(getattr(entry, "title", ""))
+                    body = _clean_html(getattr(entry, "summary", "") or getattr(entry, "description", ""))
+                    link = str(getattr(entry, "link", "") or "")
+                    author = str(getattr(entry, "author", "") or "").replace("/u/", "")
+                    sub_match = re.search(r"/r/([^/]+)/", link, re.I)
+                    community = f"r/{sub_match.group(1)}" if sub_match else f"r/{subs[0]}"
+                    score, label, matched = _score_social_intent(f"{title} {body}", kws)
+                    post_id = "rd_" + hashlib.sha256((link or title).encode("utf-8")).hexdigest()[:16]
+                    published_at = str(getattr(entry, "published", "") or now_iso())
+                    items.append(
+                        {
+                            "id": post_id,
+                            "platform": "reddit",
+                            "community": community,
+                            "title": title,
+                            "body": body,
+                            "author": author,
+                            "url": link,
+                            "matched_keywords": matched,
+                            "intent_score": score,
+                            "intent_label": label,
+                            "status": "new",
+                            "published_at": published_at,
+                        }
+                    )
     except Exception as exc:
-        error = f"Reddit fetch error: {exc}"
+        error = f"Reddit RSS error: {exc}"
+
+    # Automatic fallback via EXA / FIRECRAWL / TAVILY search router when RSS is blocked
+    if not items and error and "reddit.com" in base_url:
+        try:
+            fallback_items = _search_reddit_via_router(subs, kws, query, limit)
+            if fallback_items:
+                items = fallback_items
+                via = "search_router"
+                error = None
+        except Exception as fb_exc:
+            error = f"{error}; search router fallback also failed ({str(fb_exc)[:120]}). Start redditapis/reddit-rss and set REDDIT_RSS_BASE_URL."
 
     # Stage 2: run Groq classification on top filtered candidates (cap per fetch to protect rate limits)
     items.sort(key=lambda x: x["intent_score"], reverse=True)
@@ -318,7 +367,7 @@ def search_reddit_live(
                     ),
                 )
     items.sort(key=lambda x: x["intent_score"], reverse=True)
-    return {"items": items, "count": len(items), "groq_classified": groq_count, "subreddits": subs, "error": error}
+    return {"items": items, "count": len(items), "groq_classified": groq_count, "via": via, "subreddits": subs, "error": error}
 
 
 def search_facebook_live(
