@@ -2,12 +2,14 @@ import type {
   Business,
   BusinessDetail,
   CVProfile,
+  FollowupItem,
   JobLead,
   OutreachQueueData,
   OverviewData,
   SocialPost,
   StartupLead,
   TeamMember,
+  WebsiteCrawlResult,
   WorkspaceSettings,
 } from "./types";
 
@@ -38,6 +40,16 @@ export const api = {
   getProfiles: () => req<CVProfile[]>("/api/profiles"),
   saveProfile: (roleType: string, payload: { raw_yaml: string }) =>
     req<CVProfile>(`/api/profiles/${roleType}`, { method: "PUT", body: JSON.stringify(payload) }),
+  uploadProfilePdf: async (roleType: string, file: File) => {
+    const fd = new FormData();
+    fd.append("file", file);
+    const res = await fetch(`/api/profiles/${roleType}/pdf`, { method: "POST", body: fd });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({ detail: res.statusText }));
+      throw new Error(err.detail || "Upload failed");
+    }
+    return res.json() as Promise<{ role_type: string; pdf_path: string; size_bytes: number }>;
+  },
 
   getJobs: (params: Record<string, string | number | boolean | undefined>) => {
     const qs = new URLSearchParams();
@@ -61,10 +73,26 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ limit }),
     }),
-  draftJob: (id: string, note = "") =>
-    req<{ id: number; subject: string; body: string }>(`/api/jobs/${id}/draft`, {
+  draftJob: (id: string, note = "", useAi = true) =>
+    req<{ id: number; subject: string; body: string; engine?: string }>(`/api/jobs/${id}/draft`, {
       method: "POST",
-      body: JSON.stringify({ note }),
+      body: JSON.stringify({ note, use_ai: useAi }),
+    }),
+  deleteJob: (id: string) => req<{ deleted: string }>(`/api/jobs/${id}`, { method: "DELETE" }),
+  batchDraftJobs: (limit = 10, useAi = false) =>
+    req<{ drafted: number }>("/api/jobs/batch-draft", {
+      method: "POST",
+      body: JSON.stringify({ limit, use_ai: useAi }),
+    }),
+  runFullCycle: (includeReddit = true) =>
+    req<{
+      completed_at: string;
+      jobs: { results: Record<string, Record<string, unknown>> };
+      screen: { screened: number; breakdown: Record<string, number> };
+      reddit: { count: number; error: string | null } | null;
+    }>("/api/cycle/run", {
+      method: "POST",
+      body: JSON.stringify({ include_reddit: includeReddit }),
     }),
 
   getStartups: (bucket = "", search = "") => {
@@ -103,6 +131,14 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ target }),
     }),
+  deleteSocialPost: (id: string) => req<{ deleted: string }>(`/api/social/posts/${id}`, { method: "DELETE" }),
+  crawlWebsite: (url: string) =>
+    req<WebsiteCrawlResult>("/api/enrichment/crawl", { method: "POST", body: JSON.stringify({ url }) }),
+  launchMaps: (payload: { query: string; city: string; max_results: number }) =>
+    req<{ started: boolean; query?: string; error?: string }>("/api/discovery/maps", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
 
   getBusinesses: (params: Record<string, string | number | undefined> = {}) => {
     const qs = new URLSearchParams();
@@ -120,7 +156,17 @@ export const api = {
   addContact: (businessId: number, payload: Record<string, unknown>) =>
     req(`/api/crm/businesses/${businessId}/contacts`, { method: "POST", body: JSON.stringify(payload) }),
   addFollowup: (businessId: number, payload: Record<string, unknown>) =>
-    req(`/api/crm/businesses/${businessId}/followups`, { method: "POST", body: JSON.stringify(payload) }),
+    req<FollowupItem>(`/api/crm/businesses/${businessId}/followups`, { method: "POST", body: JSON.stringify(payload) }),
+  getFollowups: (status = "") => req<FollowupItem[]>(`/api/followups${status ? `?status=${status}` : ""}`),
+  patchFollowup: (id: number, patch: Record<string, unknown>) =>
+    req<FollowupItem>(`/api/followups/${id}`, { method: "PATCH", body: JSON.stringify(patch) }),
+  deleteFollowup: (id: number) => req<{ deleted: number }>(`/api/followups/${id}`, { method: "DELETE" }),
+  enrichBusiness: (businessId: number) =>
+    req<{ business: BusinessDetail; scoring: { score: number; tier: string; reasons: string[]; recommended_service: string }; added_contacts: number; crawl_error: string | null }>(
+      `/api/crm/businesses/${businessId}/enrich`,
+      { method: "POST" },
+    ),
+  scoreAllBusinesses: () => req<{ scored: number; hot: number }>("/api/crm/score-all", { method: "POST" }),
   syncPlaces: () => req<{ synced: number }>("/api/crm/sync-places", { method: "POST" }),
 
   getTeam: () => req<TeamMember[]>("/api/team"),
@@ -129,18 +175,24 @@ export const api = {
   patchMember: (id: number, patch: Record<string, unknown>) =>
     req<TeamMember>(`/api/team/${id}`, { method: "PATCH", body: JSON.stringify(patch) }),
   deleteMember: (id: number) => req<{ deleted: number }>(`/api/team/${id}`, { method: "DELETE" }),
+  testTeamWhatsapp: (id: number) =>
+    req<{ sent: boolean; phone: string }>(`/api/team/${id}/test-whatsapp`, { method: "POST" }),
 
   getQueue: () => req<OutreachQueueData>("/api/outreach/queue"),
   patchJobEmail: (id: number, patch: Record<string, unknown>) =>
     req(`/api/outreach/job-emails/${id}`, { method: "PATCH", body: JSON.stringify(patch) }),
+  sendJobEmail: (id: number) => req<{ sent: boolean; attached?: string }>(`/api/outreach/job-emails/${id}/send`, { method: "POST" }),
+  followupJobEmail: (id: number) => req(`/api/outreach/job-emails/${id}/followup`, { method: "POST" }),
   createClientEmail: (payload: Record<string, unknown>) =>
     req("/api/outreach/client-emails", { method: "POST", body: JSON.stringify(payload) }),
   patchClientEmail: (id: string, patch: Record<string, unknown>) =>
     req(`/api/outreach/client-emails/${id}`, { method: "PATCH", body: JSON.stringify(patch) }),
+  sendClientEmail: (id: string) => req<{ sent: boolean }>(`/api/outreach/client-emails/${id}/send`, { method: "POST" }),
   createWaDraft: (payload: Record<string, unknown>) =>
     req("/api/outreach/whatsapp", { method: "POST", body: JSON.stringify(payload) }),
   patchWaDraft: (id: string, patch: Record<string, unknown>) =>
     req(`/api/outreach/whatsapp/${id}`, { method: "PATCH", body: JSON.stringify(patch) }),
+  sendWaDraft: (id: string) => req<{ sent: boolean }>(`/api/outreach/whatsapp/${id}/send`, { method: "POST" }),
   addSuppression: (value: string, reason = "Manual blacklist") =>
     req("/api/outreach/suppression", { method: "POST", body: JSON.stringify({ value, reason }) }),
   removeSuppression: (value: string) =>

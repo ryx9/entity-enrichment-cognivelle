@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useState } from "react";
-import { RefreshCw, ExternalLink, Send, Search, Rocket } from "lucide-react";
+import { RefreshCw, ExternalLink, Send, Search, Rocket, Download } from "lucide-react";
 import { api } from "../api";
 import type { StartupLead } from "../types";
 import { StatusBadge } from "../components/Badges";
@@ -93,10 +93,15 @@ export function StartupsHub({
             );
           })}
         </div>
-        <button onClick={handlePoll} disabled={polling} className="btn-primary text-xs">
-          <RefreshCw className={`h-3.5 w-3.5 ${polling ? "animate-spin" : ""}`} />
-          {polling ? "Refreshing…" : "Poll Startups"}
-        </button>
+        <div className="flex items-center gap-2">
+          <a href="/api/export/startups" className="btn-secondary text-xs">
+            <Download className="h-3.5 w-3.5" /> CSV
+          </a>
+          <button onClick={handlePoll} disabled={polling} className="btn-primary text-xs">
+            <RefreshCw className={`h-3.5 w-3.5 ${polling ? "animate-spin" : ""}`} />
+            {polling ? "Refreshing…" : "Poll Startups"}
+          </button>
+        </div>
       </div>
 
       <div className="relative max-w-md">
@@ -127,6 +132,31 @@ export function StartupsHub({
                   <StatusBadge status={s.bucket} />
                 </div>
                 {s.role && <p className="mt-2 text-xs text-zinc-300 line-clamp-2">{s.role}</p>}
+                <div className="mt-3 flex gap-2">
+                  <select
+                    className="input py-1 text-[11px] w-auto"
+                    value={s.triage_status || "New"}
+                    onChange={async (e) => {
+                      await api.patchStartup(s.id, { status: e.target.value });
+                      setItems((prev) => prev.map((it) => (it.id === s.id ? { ...it, triage_status: e.target.value } : it)));
+                    }}
+                  >
+                    {["New", "Shortlisted", "Contacted", "Ignored"].map((st) => (
+                      <option key={st} value={st}>{st}</option>
+                    ))}
+                  </select>
+                  <input
+                    className="input py-1 text-[11px] flex-1"
+                    placeholder="Notes…"
+                    defaultValue={s.triage_notes || ""}
+                    onBlur={async (e) => {
+                      if (e.target.value !== (s.triage_notes || "")) {
+                        await api.patchStartup(s.id, { notes: e.target.value });
+                        notify("info", "Startup note saved");
+                      }
+                    }}
+                  />
+                </div>
               </div>
               <div className="flex items-center justify-between gap-2 pt-3 border-t border-zinc-800/80">
                 <div className="flex items-center gap-1.5">

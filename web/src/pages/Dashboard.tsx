@@ -1,4 +1,4 @@
-import React from "react";
+import React, { useState } from "react";
 import {
   Briefcase,
   Building2,
@@ -9,17 +9,41 @@ import {
   CheckCircle2,
   AlertTriangle,
   ExternalLink,
+  Play,
 } from "lucide-react";
+import { api } from "../api";
 import type { OverviewData, PageId } from "../types";
 import { CvBadge, ScorePill, StatusBadge } from "../components/Badges";
 
 export function Dashboard({
   data,
   onNavigate,
+  onRefresh,
+  notify,
 }: {
   data: OverviewData | null;
   onNavigate: (page: PageId) => void;
+  onRefresh?: () => void;
+  notify?: (kind: "success" | "error" | "info", text: string) => void;
 }) {
+  const [runningCycle, setRunningCycle] = useState(false);
+
+  const handleRunCycle = async () => {
+    setRunningCycle(true);
+    try {
+      const res = await api.runFullCycle(true);
+      const addedJobs = Object.values(res.jobs.results).reduce((acc, v) => acc + (Number(v.new) || 0), 0);
+      notify?.(
+        "success",
+        `Cycle done — ${addedJobs} new jobs, ${res.screen.screened} scored, ${res.reddit?.count || 0} Reddit posts`,
+      );
+      onRefresh?.();
+    } catch (e) {
+      notify?.("error", (e as Error).message);
+    } finally {
+      setRunningCycle(false);
+    }
+  };
   if (!data) {
     return <div className="p-8 text-sm text-zinc-400">Loading command center…</div>;
   }
@@ -95,7 +119,14 @@ export function Dashboard({
         <div className="card p-5 lg:col-span-2">
           <div className="flex items-center justify-between mb-4">
             <h2 className="text-sm font-semibold text-zinc-100">Quick Actions</h2>
-            <span className="text-xs text-zinc-500">Run both hunts simultaneously</span>
+            <button
+              onClick={handleRunCycle}
+              disabled={runningCycle}
+              className="btn-primary text-xs py-1.5 px-3"
+            >
+              <Play className={`h-3 w-3 ${runningCycle ? "animate-pulse" : ""}`} />
+              {runningCycle ? "Running Cycle…" : "Run Full Cycle"}
+            </button>
           </div>
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
             <button onClick={() => onNavigate("jobs")} className="btn-secondary justify-start text-xs py-2.5">

@@ -213,6 +213,34 @@ export interface OutreachQueueData {
   suppression: SuppressionEntry[];
   daily_cap: number;
   sent_today: number;
+  smtp_configured?: boolean;
+}
+
+export interface FollowupItem {
+  id: number;
+  business_id: number;
+  business_name?: string;
+  business_email?: string;
+  business_phone?: string;
+  channel: string;
+  status: string;
+  notes: string;
+  scheduled_at: string | null;
+  completed_at: string | null;
+  created_at: string;
+}
+
+export interface WebsiteCrawlResult {
+  url: string;
+  title: string;
+  description: string;
+  emails: string[];
+  phones: string[];
+  socials: Record<string, string>;
+  tech_stack: string[];
+  has_booking: boolean;
+  has_whatsapp: boolean;
+  text_sample: string;
 }
 
 export interface CVProfile {

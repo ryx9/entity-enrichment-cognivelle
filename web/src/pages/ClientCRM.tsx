@@ -9,6 +9,10 @@ import {
   MessageCircle,
   ExternalLink,
   RefreshCw,
+  Sparkles,
+  Download,
+  Calendar,
+  Check,
 } from "lucide-react";
 import { api } from "../api";
 import type { Business, BusinessDetail, TeamMember, WorkspaceMode } from "../types";
@@ -37,6 +41,8 @@ export function ClientCRM({
   const [addOpen, setAddOpen] = useState(false);
   const [newBiz, setNewBiz] = useState({ name: "", website: "", location: "", email: "", phone: "", source: "manual", notes: "" });
   const [newContact, setNewContact] = useState({ name: "", title: "", email: "", phone: "" });
+  const [newFollowup, setNewFollowup] = useState({ channel: "email", notes: "", scheduled_at: "" });
+  const [enriching, setEnriching] = useState(false);
 
   const load = useCallback(async () => {
     try {
@@ -167,6 +173,49 @@ export function ClientCRM({
     }
   };
 
+  const handleEnrich = async () => {
+    if (!selected) return;
+    setEnriching(true);
+    try {
+      const res = await api.enrichBusiness(selected.id);
+      setSelected(res.business);
+      setItems((prev) => prev.map((b) => (b.id === res.business.id ? { ...b, ...res.business } : b)));
+      notify(
+        "success",
+        `Scored ${res.scoring.score} (${res.scoring.tier}) · +${res.added_contacts} contacts`,
+      );
+      onStatsChange();
+    } catch (e) {
+      notify("error", (e as Error).message);
+    } finally {
+      setEnriching(false);
+    }
+  };
+
+  const handleScoreAll = async () => {
+    try {
+      const res = await api.scoreAllBusinesses();
+      notify("success", `Scored ${res.scored} businesses (${res.hot} HOT leads)`);
+      await load();
+      onStatsChange();
+    } catch (e) {
+      notify("error", (e as Error).message);
+    }
+  };
+
+  const handleAddFollowup = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!selected) return;
+    try {
+      await api.addFollowup(selected.id, newFollowup);
+      setNewFollowup({ channel: "email", notes: "", scheduled_at: "" });
+      await openDetail(selected.id);
+      notify("success", "Follow-up scheduled");
+    } catch (err) {
+      notify("error", (err as Error).message);
+    }
+  };
+
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
@@ -193,9 +242,15 @@ export function ClientCRM({
               <List className="h-3.5 w-3.5" />
             </button>
           </div>
+          <button onClick={handleScoreAll} className="btn-secondary text-xs">
+            <Sparkles className="h-3.5 w-3.5 text-amber-400" /> Score Unscored
+          </button>
           <button onClick={handleSyncPlaces} className="btn-secondary text-xs">
             <RefreshCw className="h-3.5 w-3.5" /> Sync Maps
           </button>
+          <a href="/api/export/clients" className="btn-secondary text-xs">
+            <Download className="h-3.5 w-3.5" /> CSV
+          </a>
           <button onClick={() => setAddOpen(true)} className="btn-primary text-xs">
             <Plus className="h-3.5 w-3.5" /> Add Client
           </button>
@@ -323,6 +378,10 @@ export function ClientCRM({
             </div>
 
             <div className="flex flex-wrap gap-2">
+              <button onClick={handleEnrich} disabled={enriching} className="btn-secondary text-xs">
+                <Sparkles className={`h-3.5 w-3.5 text-amber-400 ${enriching ? "animate-pulse" : ""}`} />
+                {enriching ? "Enriching…" : "Enrich & Score"}
+              </button>
               <button onClick={handleDraftEmail} className="btn-primary text-xs">
                 <Mail className="h-3.5 w-3.5" /> Draft Email
               </button>
@@ -370,6 +429,42 @@ export function ClientCRM({
                   <input className="input text-xs" placeholder="Phone" value={newContact.phone} onChange={(e) => setNewContact({ ...newContact, phone: e.target.value })} />
                   <button type="submit" className="btn-secondary text-xs shrink-0">Add</button>
                 </div>
+              </form>
+            </div>
+
+            <div className="space-y-2.5 pt-2 border-t border-zinc-800">
+              <h3 className="text-xs font-semibold uppercase tracking-wider text-zinc-400 flex items-center gap-1.5">
+                <Calendar className="h-3.5 w-3.5" /> Follow-ups ({selected.followups.length})
+              </h3>
+              {selected.followups.map((f) => (
+                <div key={f.id} className="rounded-lg border border-zinc-800 bg-zinc-900/50 p-2.5 text-xs flex items-center justify-between gap-2">
+                  <div className="min-w-0">
+                    <div className="text-zinc-200 font-medium truncate">{f.channel} · {f.notes || "Follow up"}</div>
+                    <div className="text-zinc-500 text-[11px]">{f.scheduled_at || f.created_at.slice(0, 10)} · {f.status}</div>
+                  </div>
+                  {f.status !== "completed" && (
+                    <button
+                      onClick={async () => {
+                        await api.patchFollowup(f.id, { status: "completed" });
+                        await openDetail(selected.id);
+                      }}
+                      className="btn-ghost p-1 text-emerald-400"
+                      title="Mark complete"
+                    >
+                      <Check className="h-3.5 w-3.5" />
+                    </button>
+                  )}
+                </div>
+              ))}
+              <form onSubmit={handleAddFollowup} className="flex flex-wrap gap-2 pt-1">
+                <select className="input text-xs w-28" value={newFollowup.channel} onChange={(e) => setNewFollowup({ ...newFollowup, channel: e.target.value })}>
+                  <option value="email">Email</option>
+                  <option value="whatsapp">WhatsApp</option>
+                  <option value="call">Call</option>
+                </select>
+                <input className="input text-xs flex-1 min-w-[140px]" placeholder="Follow-up note…" value={newFollowup.notes} onChange={(e) => setNewFollowup({ ...newFollowup, notes: e.target.value })} />
+                <input className="input text-xs w-36" type="date" value={newFollowup.scheduled_at} onChange={(e) => setNewFollowup({ ...newFollowup, scheduled_at: e.target.value })} />
+                <button type="submit" className="btn-secondary text-xs shrink-0">Schedule</button>
               </form>
             </div>
           </div>

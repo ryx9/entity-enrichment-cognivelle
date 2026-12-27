@@ -1,7 +1,20 @@
 import React, { useCallback, useEffect, useState } from "react";
-import { Search, ExternalLink, Building2, Briefcase, X, Plus } from "lucide-react";
+import {
+  Search,
+  ExternalLink,
+  Building2,
+  Briefcase,
+  X,
+  Plus,
+  Globe,
+  MapPin,
+  Trash2,
+  Download,
+  CheckCircle2,
+  AlertCircle,
+} from "lucide-react";
 import { api } from "../api";
-import type { SocialPost } from "../types";
+import type { SocialPost, WebsiteCrawlResult } from "../types";
 import { ScorePill, StatusBadge } from "../components/Badges";
 
 export function SocialSearch({
@@ -11,12 +24,22 @@ export function SocialSearch({
   notify: (kind: "success" | "error" | "info", text: string) => void;
   onStatsChange: () => void;
 }) {
-  const [platform, setPlatform] = useState<"reddit" | "facebook">("reddit");
+  const [tab, setTab] = useState<"reddit" | "facebook" | "maps" | "crawler">("reddit");
   const [subreddits, setSubreddits] = useState("forhire, remotejs, remotepython, SaaS, Entrepreneur, AI_Agents");
   const [keywords, setKeywords] = useState("hiring, looking for, developer, website, ai, automation, react, fastapi");
   const [redditQuery, setRedditQuery] = useState("");
   const [fbQuery, setFbQuery] = useState('site:facebook.com/groups "looking for a developer" OR "need a website"');
   const [loading, setLoading] = useState(false);
+
+  // Maps state
+  const [mapsQuery, setMapsQuery] = useState("");
+  const [mapsCity, setMapsCity] = useState("");
+  const [mapsMax, setMapsMax] = useState(20);
+  const [mapsResult, setMapsResult] = useState<string>("");
+
+  // Crawler state
+  const [crawlUrl, setCrawlUrl] = useState("");
+  const [crawlData, setCrawlData] = useState<WebsiteCrawlResult | null>(null);
 
   const [posts, setPosts] = useState<SocialPost[]>([]);
   const [filterStatus, setFilterStatus] = useState("new");
@@ -34,6 +57,11 @@ export function SocialSearch({
 
   useEffect(() => {
     loadPosts();
+    api.getSettings().then((s) => {
+      if (s.reddit_subreddits?.length) setSubreddits(s.reddit_subreddits.join(", "));
+      if (s.reddit_keywords?.length) setKeywords(s.reddit_keywords.join(", "));
+      if (s.facebook_queries?.[0]) setFbQuery(s.facebook_queries[0]);
+    }).catch(() => undefined);
   }, [loadPosts]);
 
   const handleSearchReddit = async (e: React.FormEvent) => {
@@ -75,10 +103,64 @@ export function SocialSearch({
     }
   };
 
+  const handleMapsLaunch = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setLoading(true);
+    setMapsResult("");
+    try {
+      const res = await api.launchMaps({ query: mapsQuery, city: mapsCity, max_results: mapsMax });
+      if (res.started) {
+        setMapsResult(`Launched pymapscraper for "${res.query}". Results will sync into Client CRM via "Sync Maps".`);
+        notify("success", "Google Maps scraper launched");
+      } else {
+        setMapsResult(res.error || "Unable to launch scraper.");
+        notify("error", res.error || "Unable to launch scraper");
+      }
+    } catch (err) {
+      notify("error", (err as Error).message);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleCrawl = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setLoading(true);
+    setCrawlData(null);
+    try {
+      const res = await api.crawlWebsite(crawlUrl);
+      setCrawlData(res);
+      notify("success", `Extracted ${res.emails.length} emails & ${res.phones.length} phones`);
+    } catch (err) {
+      notify("error", (err as Error).message);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleSaveCrawlToCrm = async () => {
+    if (!crawlData) return;
+    try {
+      await api.createBusiness({
+        name: crawlData.title || new URL(crawlData.url).hostname,
+        website: crawlData.url,
+        email: crawlData.emails[0] || "",
+        phone: crawlData.phones[0] || "",
+        source: "website_crawl",
+        notes: `${crawlData.description}\nTech: ${crawlData.tech_stack.join(", ")}\nBooking: ${crawlData.has_booking ? "yes" : "no"} · WhatsApp: ${crawlData.has_whatsapp ? "yes" : "no"}`,
+      });
+      notify("success", "Saved to Client CRM");
+      onStatsChange();
+    } catch (err) {
+      notify("error", (err as Error).message);
+    }
+  };
+
   const handlePaste = async (e: React.FormEvent) => {
     e.preventDefault();
     try {
-      await api.importSocialPost({ platform, ...pasteForm });
+      const p = tab === "reddit" ? "reddit" : "facebook";
+      await api.importSocialPost({ platform: p, ...pasteForm });
       notify("success", "Post analyzed & added to queue");
       setPasteForm({ community: "", author: "", url: "", title: "", body: "" });
       setPasteOpen(false);
@@ -103,35 +185,47 @@ export function SocialSearch({
     }
   };
 
+  const handleDelete = async (id: string) => {
+    try {
+      await api.deleteSocialPost(id);
+      setPosts((prev) => prev.filter((p) => p.id !== id));
+      onStatsChange();
+    } catch (e) {
+      notify("error", (e as Error).message);
+    }
+  };
+
   return (
     <div className="space-y-5">
-      {/* Search Console */}
+      {/* Unified Discovery Console */}
       <div className="card p-5 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-1 rounded-lg bg-zinc-950 border border-zinc-800 p-1">
-            <button
-              onClick={() => setPlatform("reddit")}
-              className={`rounded-md px-3.5 py-1.5 text-xs font-medium cursor-pointer ${
-                platform === "reddit" ? "bg-orange-500/20 text-orange-300 border border-orange-500/30" : "text-zinc-400 hover:text-zinc-100"
-              }`}
-            >
-              Reddit Live Search
-            </button>
-            <button
-              onClick={() => setPlatform("facebook")}
-              className={`rounded-md px-3.5 py-1.5 text-xs font-medium cursor-pointer ${
-                platform === "facebook" ? "bg-blue-500/20 text-blue-300 border border-blue-500/30" : "text-zinc-400 hover:text-zinc-100"
-              }`}
-            >
-              Facebook Search
-            </button>
+          <div className="flex flex-wrap items-center gap-1 rounded-lg bg-zinc-950 border border-zinc-800 p-1">
+            {[
+              { id: "reddit", label: "Reddit Live" },
+              { id: "facebook", label: "Facebook" },
+              { id: "maps", label: "Google Maps" },
+              { id: "crawler", label: "Website Crawler" },
+            ].map((t) => (
+              <button
+                key={t.id}
+                onClick={() => setTab(t.id as typeof tab)}
+                className={`rounded-md px-3.5 py-1.5 text-xs font-medium cursor-pointer ${
+                  tab === t.id ? "bg-indigo-600 text-white" : "text-zinc-400 hover:text-zinc-100"
+                }`}
+              >
+                {t.label}
+              </button>
+            ))}
           </div>
-          <button onClick={() => setPasteOpen((v) => !v)} className="btn-secondary text-xs">
-            <Plus className="h-3.5 w-3.5" /> Paste Post Manually
-          </button>
+          {(tab === "reddit" || tab === "facebook") && (
+            <button onClick={() => setPasteOpen((v) => !v)} className="btn-secondary text-xs">
+              <Plus className="h-3.5 w-3.5" /> Paste Post Manually
+            </button>
+          )}
         </div>
 
-        {platform === "reddit" ? (
+        {tab === "reddit" && (
           <form onSubmit={handleSearchReddit} className="grid grid-cols-1 md:grid-cols-3 gap-3">
             <div>
               <label className="label">Subreddits (comma-separated)</label>
@@ -151,7 +245,9 @@ export function SocialSearch({
               <input className="input text-xs" value={keywords} onChange={(e) => setKeywords(e.target.value)} />
             </div>
           </form>
-        ) : (
+        )}
+
+        {tab === "facebook" && (
           <form onSubmit={handleSearchFacebook} className="space-y-3">
             <div className="flex flex-col sm:flex-row gap-2.5">
               <input
@@ -165,15 +261,96 @@ export function SocialSearch({
               </button>
             </div>
             <p className="text-[11px] text-zinc-500">
-              Uses your Exa / Firecrawl / Tavily router key from <code className="text-zinc-400">mcp/.env</code>. No API key? Click <strong className="text-zinc-300">Paste Post Manually</strong> to analyze & route any FB group post right away.
+              Uses your Exa / Firecrawl / Tavily router key from <code className="text-zinc-400">mcp/.env</code>. For private Facebook groups, click <strong className="text-zinc-300">Paste Post Manually</strong> to analyze & route instantly.
             </p>
           </form>
         )}
 
-        {pasteOpen && (
+        {tab === "maps" && (
+          <form onSubmit={handleMapsLaunch} className="space-y-3">
+            <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
+              <div className="sm:col-span-2">
+                <label className="label">Business Category / Query</label>
+                <input className="input text-xs" required placeholder="e.g. dental clinics, real estate agencies" value={mapsQuery} onChange={(e) => setMapsQuery(e.target.value)} />
+              </div>
+              <div>
+                <label className="label">City</label>
+                <input className="input text-xs" placeholder="e.g. Lahore, Dubai" value={mapsCity} onChange={(e) => setMapsCity(e.target.value)} />
+              </div>
+              <div>
+                <label className="label">Max Results</label>
+                <input className="input text-xs" type="number" min={5} max={100} value={mapsMax} onChange={(e) => setMapsMax(Number(e.target.value))} />
+              </div>
+            </div>
+            <div className="flex items-center gap-3">
+              <button type="submit" disabled={loading} className="btn-primary text-xs">
+                <MapPin className="h-3.5 w-3.5" /> {loading ? "Launching…" : "Launch pymapscraper"}
+              </button>
+              <span className="text-[11px] text-zinc-500">Once scraped, click <strong>Sync Maps</strong> in Client CRM to import & score.</span>
+            </div>
+            {mapsResult && (
+              <div className="rounded-lg border border-zinc-800 bg-zinc-950/70 p-3 text-xs text-zinc-300">{mapsResult}</div>
+            )}
+          </form>
+        )}
+
+        {tab === "crawler" && (
+          <div className="space-y-4">
+            <form onSubmit={handleCrawl} className="flex flex-col sm:flex-row gap-2.5">
+              <input
+                className="input text-xs flex-1"
+                required
+                placeholder="https://example-business.com"
+                value={crawlUrl}
+                onChange={(e) => setCrawlUrl(e.target.value)}
+              />
+              <button type="submit" disabled={loading} className="btn-primary text-xs shrink-0">
+                <Globe className="h-3.5 w-3.5" /> {loading ? "Crawling…" : "Extract Contacts & Signals"}
+              </button>
+            </form>
+            {crawlData && (
+              <div className="rounded-xl border border-zinc-800 bg-zinc-950/70 p-4 space-y-3 text-xs">
+                <div className="flex items-start justify-between gap-3">
+                  <div>
+                    <div className="text-sm font-semibold text-zinc-100">{crawlData.title || crawlData.url}</div>
+                    <div className="text-zinc-500 mt-0.5">{crawlData.description || crawlData.url}</div>
+                  </div>
+                  <button onClick={handleSaveCrawlToCrm} className="btn-primary text-xs shrink-0">
+                    <Building2 className="h-3.5 w-3.5" /> Save to CRM
+                  </button>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2 border-t border-zinc-800/80">
+                  <div>
+                    <span className="text-zinc-500 block mb-1">Emails found ({crawlData.emails.length})</span>
+                    <div className="text-zinc-200">{crawlData.emails.join(", ") || "None"}</div>
+                  </div>
+                  <div>
+                    <span className="text-zinc-500 block mb-1">Phones found ({crawlData.phones.length})</span>
+                    <div className="text-zinc-200">{crawlData.phones.join(", ") || "None"}</div>
+                  </div>
+                </div>
+                <div className="flex flex-wrap items-center gap-3 pt-2 border-t border-zinc-800/80">
+                  <span className={`inline-flex items-center gap-1 ${crawlData.has_booking ? "text-emerald-400" : "text-amber-400"}`}>
+                    {crawlData.has_booking ? <CheckCircle2 className="h-3.5 w-3.5" /> : <AlertCircle className="h-3.5 w-3.5" />}
+                    {crawlData.has_booking ? "Has booking CTA" : "Missing booking CTA"}
+                  </span>
+                  <span className={`inline-flex items-center gap-1 ${crawlData.has_whatsapp ? "text-emerald-400" : "text-amber-400"}`}>
+                    {crawlData.has_whatsapp ? <CheckCircle2 className="h-3.5 w-3.5" /> : <AlertCircle className="h-3.5 w-3.5" />}
+                    {crawlData.has_whatsapp ? "Has WhatsApp CTA" : "Missing WhatsApp CTA"}
+                  </span>
+                  {crawlData.tech_stack.length > 0 && (
+                    <span className="text-zinc-400">Tech: {crawlData.tech_stack.join(", ")}</span>
+                  )}
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+
+        {pasteOpen && (tab === "reddit" || tab === "facebook") && (
           <form onSubmit={handlePaste} className="pt-4 border-t border-zinc-800 space-y-3">
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-              <input className="input text-xs" placeholder={platform === "reddit" ? "r/forhire" : "Group name"} value={pasteForm.community} onChange={(e) => setPasteForm({ ...pasteForm, community: e.target.value })} />
+              <input className="input text-xs" placeholder={tab === "reddit" ? "r/forhire" : "Group name"} value={pasteForm.community} onChange={(e) => setPasteForm({ ...pasteForm, community: e.target.value })} />
               <input className="input text-xs" placeholder="Author" value={pasteForm.author} onChange={(e) => setPasteForm({ ...pasteForm, author: e.target.value })} />
               <input className="input text-xs" placeholder="Post URL (optional)" value={pasteForm.url} onChange={(e) => setPasteForm({ ...pasteForm, url: e.target.value })} />
             </div>
@@ -188,7 +365,7 @@ export function SocialSearch({
       </div>
 
       {/* Results list */}
-      <div className="flex items-center justify-between">
+      <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-1.5">
           {["new", "routed", "dismissed", "all"].map((s) => (
             <button
@@ -202,7 +379,12 @@ export function SocialSearch({
             </button>
           ))}
         </div>
-        <span className="text-xs text-zinc-500 tabular-nums">{posts.length} posts</span>
+        <div className="flex items-center gap-2">
+          <a href="/api/export/social" className="btn-ghost text-xs py-1 px-2 border border-zinc-800">
+            <Download className="h-3.5 w-3.5" /> CSV
+          </a>
+          <span className="text-xs text-zinc-500 tabular-nums">{posts.length} posts</span>
+        </div>
       </div>
 
       <div className="space-y-3">
@@ -245,23 +427,28 @@ export function SocialSearch({
                     </span>
                   ))}
                 </div>
-                {p.status === "new" ? (
-                  <div className="flex items-center gap-1.5">
-                    <button onClick={() => handleRoute(p.id, "client")} className="btn-secondary text-xs py-1 px-2.5">
-                      <Building2 className="h-3.5 w-3.5 text-emerald-400" /> To Client CRM
-                    </button>
-                    <button onClick={() => handleRoute(p.id, "job")} className="btn-secondary text-xs py-1 px-2.5">
-                      <Briefcase className="h-3.5 w-3.5 text-indigo-400" /> To Remote Jobs
-                    </button>
-                    <button onClick={() => handleRoute(p.id, "dismiss")} className="btn-ghost p-1.5" title="Dismiss">
-                      <X className="h-3.5 w-3.5" />
-                    </button>
-                  </div>
-                ) : (
-                  <span className="text-xs text-zinc-500">
-                    {p.routed_to ? `Routed → ${p.routed_to}` : p.status}
-                  </span>
-                )}
+                <div className="flex items-center gap-1.5">
+                  {p.status === "new" ? (
+                    <>
+                      <button onClick={() => handleRoute(p.id, "client")} className="btn-secondary text-xs py-1 px-2.5">
+                        <Building2 className="h-3.5 w-3.5 text-emerald-400" /> To Client CRM
+                      </button>
+                      <button onClick={() => handleRoute(p.id, "job")} className="btn-secondary text-xs py-1 px-2.5">
+                        <Briefcase className="h-3.5 w-3.5 text-indigo-400" /> To Remote Jobs
+                      </button>
+                      <button onClick={() => handleRoute(p.id, "dismiss")} className="btn-ghost p-1.5" title="Dismiss">
+                        <X className="h-3.5 w-3.5" />
+                      </button>
+                    </>
+                  ) : (
+                    <span className="text-xs text-zinc-500 mr-1">
+                      {p.routed_to ? `Routed → ${p.routed_to}` : p.status}
+                    </span>
+                  )}
+                  <button onClick={() => handleDelete(p.id)} className="btn-ghost p-1.5 text-rose-400" title="Delete">
+                    <Trash2 className="h-3.5 w-3.5" />
+                  </button>
+                </div>
               </div>
             </div>
           ))

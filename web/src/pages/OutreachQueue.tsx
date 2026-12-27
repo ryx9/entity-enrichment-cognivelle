@@ -1,7 +1,18 @@
 import React, { useCallback, useEffect, useState } from "react";
-import { Check, Ban, ExternalLink, Trash2, Plus, MessageCircle } from "lucide-react";
+import {
+  Check,
+  Ban,
+  ExternalLink,
+  Trash2,
+  Plus,
+  MessageCircle,
+  Send,
+  Download,
+  CornerUpRight,
+  Calendar,
+} from "lucide-react";
 import { api } from "../api";
-import type { OutreachQueueData } from "../types";
+import type { FollowupItem, OutreachQueueData } from "../types";
 import { CvBadge, StatusBadge } from "../components/Badges";
 
 export function OutreachQueue({
@@ -11,8 +22,9 @@ export function OutreachQueue({
   notify: (kind: "success" | "error" | "info", text: string) => void;
   onStatsChange: () => void;
 }) {
-  const [tab, setTab] = useState<"jobs" | "client_email" | "whatsapp" | "blacklist">("jobs");
+  const [tab, setTab] = useState<"jobs" | "client_email" | "whatsapp" | "followups" | "blacklist">("jobs");
   const [data, setData] = useState<OutreachQueueData | null>(null);
+  const [followups, setFollowups] = useState<FollowupItem[]>([]);
   const [editingJobId, setEditingJobId] = useState<number | null>(null);
   const [editSubject, setEditSubject] = useState("");
   const [editBody, setEditBody] = useState("");
@@ -23,8 +35,9 @@ export function OutreachQueue({
 
   const load = useCallback(async () => {
     try {
-      const q = await api.getQueue();
+      const [q, fus] = await Promise.all([api.getQueue(), api.getFollowups()]);
       setData(q);
+      setFollowups(fus);
     } catch (e) {
       notify("error", (e as Error).message);
     }
@@ -39,6 +52,50 @@ export function OutreachQueue({
       await api.patchJobEmail(id, patch);
       notify("success", msg);
       setEditingJobId(null);
+      await load();
+      onStatsChange();
+    } catch (e) {
+      notify("error", (e as Error).message);
+    }
+  };
+
+  const handleSendJobEmail = async (id: number) => {
+    try {
+      const res = await api.sendJobEmail(id);
+      notify("success", res.attached ? `Sent via SMTP (attached ${res.attached})` : "Sent via SMTP");
+      await load();
+      onStatsChange();
+    } catch (e) {
+      notify("error", (e as Error).message);
+    }
+  };
+
+  const handleQueueFollowup = async (id: number) => {
+    try {
+      await api.followupJobEmail(id);
+      notify("success", "Follow-up draft queued for review");
+      await load();
+      onStatsChange();
+    } catch (e) {
+      notify("error", (e as Error).message);
+    }
+  };
+
+  const handleSendClientEmail = async (id: string) => {
+    try {
+      await api.sendClientEmail(id);
+      notify("success", "Client email sent via SMTP");
+      await load();
+      onStatsChange();
+    } catch (e) {
+      notify("error", (e as Error).message);
+    }
+  };
+
+  const handleSendWa = async (id: string) => {
+    try {
+      await api.sendWaDraft(id);
+      notify("success", "Dispatched via WhatsApp gateway");
       await load();
       onStatsChange();
     } catch (e) {
@@ -61,14 +118,17 @@ export function OutreachQueue({
 
   if (!data) return <div className="p-8 text-xs text-zinc-500">Loading outreach queue…</div>;
 
+  const pendingFollowups = followups.filter((f) => f.status !== "completed").length;
+
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex flex-wrap items-center gap-1 rounded-lg bg-zinc-900 border border-zinc-800 p-1">
           {[
-            { id: "jobs", label: `Job & Founder Emails (${data.job_emails.length})` },
+            { id: "jobs", label: `Job & Founder (${data.job_emails.length})` },
             { id: "client_email", label: `Client Emails (${data.client_emails.length})` },
             { id: "whatsapp", label: `WhatsApp (${data.whatsapp_drafts.length})` },
+            { id: "followups", label: `Follow-ups (${pendingFollowups})` },
             { id: "blacklist", label: `Blacklist (${data.suppression.length})` },
           ].map((t) => (
             <button
@@ -82,8 +142,16 @@ export function OutreachQueue({
             </button>
           ))}
         </div>
-        <div className="text-xs text-zinc-400 tabular-nums">
-          Sent today: <span className="text-zinc-100 font-semibold">{data.sent_today}</span> / {data.daily_cap}
+        <div className="flex items-center gap-3 text-xs text-zinc-400 tabular-nums">
+          <span className={data.smtp_configured ? "text-emerald-400" : "text-amber-400"}>
+            {data.smtp_configured ? "SMTP ready" : "SMTP not configured"}
+          </span>
+          <span>
+            Sent today: <span className="text-zinc-100 font-semibold">{data.sent_today}</span> / {data.daily_cap}
+          </span>
+          <a href="/api/export/outreach" className="btn-ghost text-xs py-1 px-2 border border-zinc-800">
+            <Download className="h-3.5 w-3.5" /> CSV
+          </a>
         </div>
       </div>
 
@@ -101,6 +169,7 @@ export function OutreachQueue({
                       <div className="flex flex-wrap items-center gap-2">
                         <span className="text-sm font-semibold text-zinc-100">{d.company}</span>
                         <span className="text-xs text-zinc-400">{d.role}</span>
+                        {d.kind === "followup" && <span className="badge bg-purple-500/15 text-purple-300 border border-purple-500/30">Follow-up</span>}
                         <CvBadge cv={d.cv} />
                         <StatusBadge status={d.status} />
                       </div>
@@ -127,8 +196,15 @@ export function OutreachQueue({
                           Edit
                         </button>
                       )}
-                      {d.status !== "Sent" && (
+                      {d.status !== "Sent" ? (
                         <>
+                          <button
+                            onClick={() => handleSendJobEmail(d.id)}
+                            className="btn-primary text-xs py-1 px-2.5"
+                            title="Send live via SMTP (attaches matching CV PDF if uploaded)"
+                          >
+                            <Send className="h-3 w-3" /> Send SMTP
+                          </button>
                           <button
                             onClick={() => updateJobEmail(d.id, { status: "Approved" }, "Draft approved")}
                             className="btn-secondary text-xs py-1 px-2.5 text-emerald-300"
@@ -137,7 +213,7 @@ export function OutreachQueue({
                           </button>
                           <button
                             onClick={() => updateJobEmail(d.id, { status: "Sent" }, "Marked as sent")}
-                            className="btn-primary text-xs py-1 px-2.5"
+                            className="btn-ghost text-xs py-1 px-2 border border-zinc-800"
                           >
                             Mark Sent
                           </button>
@@ -148,6 +224,13 @@ export function OutreachQueue({
                             <Ban className="h-3.5 w-3.5" />
                           </button>
                         </>
+                      ) : (
+                        <button
+                          onClick={() => handleQueueFollowup(d.id)}
+                          className="btn-secondary text-xs py-1 px-2.5"
+                        >
+                          <CornerUpRight className="h-3.5 w-3.5" /> Queue Follow-up
+                        </button>
                       )}
                     </div>
                   </div>
@@ -187,7 +270,7 @@ export function OutreachQueue({
           ) : (
             data.client_emails.map((d) => (
               <div key={d.id} className="card p-4 space-y-2">
-                <div className="flex items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
                   <div>
                     <div className="text-sm font-semibold text-zinc-100">{d.business_name || d.recipient} <span className="text-xs text-zinc-500">· {d.recipient}</span></div>
                     <div className="text-xs text-zinc-300 mt-0.5">{d.subject}</div>
@@ -195,17 +278,22 @@ export function OutreachQueue({
                   <div className="flex items-center gap-2">
                     <StatusBadge status={d.status} />
                     {d.status !== "sent" && (
-                      <button
-                        onClick={async () => {
-                          await api.patchClientEmail(d.id, { status: "sent" });
-                          notify("success", "Marked client email as sent");
-                          load();
-                          onStatsChange();
-                        }}
-                        className="btn-primary text-xs py-1 px-2.5"
-                      >
-                        Mark Sent
-                      </button>
+                      <>
+                        <button onClick={() => handleSendClientEmail(d.id)} className="btn-primary text-xs py-1 px-2.5">
+                          <Send className="h-3 w-3" /> Send SMTP
+                        </button>
+                        <button
+                          onClick={async () => {
+                            await api.patchClientEmail(d.id, { status: "sent" });
+                            notify("success", "Marked client email as sent");
+                            load();
+                            onStatsChange();
+                          }}
+                          className="btn-secondary text-xs py-1 px-2.5"
+                        >
+                          Mark Sent
+                        </button>
+                      </>
                     )}
                   </div>
                 </div>
@@ -223,12 +311,15 @@ export function OutreachQueue({
           ) : (
             data.whatsapp_drafts.map((w) => (
               <div key={w.id} className="card p-4 space-y-2.5">
-                <div className="flex items-center justify-between gap-2">
-                  <div>
-                    <div className="text-sm font-semibold text-zinc-100">{w.business_name || "Client"} · {w.recipient_phone}</div>
-                  </div>
-                  <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="text-sm font-semibold text-zinc-100">{w.business_name || "Client"} · {w.recipient_phone}</div>
+                  <div className="flex flex-wrap items-center gap-2">
                     <StatusBadge status={w.status} />
+                    {w.status !== "sent" && (
+                      <button onClick={() => handleSendWa(w.id)} className="btn-primary text-xs py-1 px-2.5">
+                        <Send className="h-3 w-3" /> Send Gateway
+                      </button>
+                    )}
                     {w.wa_link && (
                       <a href={w.wa_link} target="_blank" rel="noreferrer" className="btn-secondary text-xs py-1 px-2.5 text-emerald-300">
                         <MessageCircle className="h-3.5 w-3.5" /> Open wa.me
@@ -242,7 +333,7 @@ export function OutreachQueue({
                           load();
                           onStatsChange();
                         }}
-                        className="btn-primary text-xs py-1 px-2.5"
+                        className="btn-ghost text-xs py-1 px-2 border border-zinc-800"
                       >
                         Mark Sent
                       </button>
@@ -250,6 +341,53 @@ export function OutreachQueue({
                   </div>
                 </div>
                 <div className="rounded-lg bg-zinc-950/70 border border-zinc-800/80 p-3 text-xs text-zinc-300">{w.message}</div>
+              </div>
+            ))
+          )}
+        </div>
+      )}
+
+      {tab === "followups" && (
+        <div className="card divide-y divide-zinc-800/70">
+          {followups.length === 0 ? (
+            <div className="p-8 text-center text-xs text-zinc-500 flex flex-col items-center gap-2">
+              <Calendar className="h-6 w-6 text-zinc-700" />
+              No follow-ups scheduled yet. Open any client in CRM to schedule one.
+            </div>
+          ) : (
+            followups.map((f) => (
+              <div key={f.id} className="px-4 py-3 flex flex-wrap items-center justify-between gap-2 text-xs">
+                <div>
+                  <div className="font-medium text-zinc-100">
+                    {f.business_name || "Client"} <span className="text-zinc-500">· {f.channel}</span>
+                  </div>
+                  <div className="text-zinc-400 mt-0.5">{f.notes || "Follow up"}</div>
+                  <div className="text-zinc-500 text-[11px]">{f.scheduled_at || f.created_at.slice(0, 10)}</div>
+                </div>
+                <div className="flex items-center gap-2">
+                  <StatusBadge status={f.status} />
+                  {f.status !== "completed" && (
+                    <button
+                      onClick={async () => {
+                        await api.patchFollowup(f.id, { status: "completed" });
+                        notify("success", "Follow-up completed");
+                        load();
+                      }}
+                      className="btn-secondary text-xs py-1 px-2 text-emerald-300"
+                    >
+                      <Check className="h-3.5 w-3.5" /> Done
+                    </button>
+                  )}
+                  <button
+                    onClick={async () => {
+                      await api.deleteFollowup(f.id);
+                      load();
+                    }}
+                    className="btn-ghost p-1.5 text-rose-400"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                  </button>
+                </div>
               </div>
             ))
           )}

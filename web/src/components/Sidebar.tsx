@@ -40,7 +40,7 @@ export function Sidebar({
     { id: "jobs", label: "Remote Jobs", icon: Briefcase, group: "Core" },
     { id: "startups", label: "Startups & Founders", icon: Rocket, group: "Core" },
     { id: "clients", label: "Client CRM", icon: Building2, group: "Core" },
-    { id: "social", label: "Reddit & FB Search", icon: Radar, group: "Core", badge: highIntentSocial || undefined },
+    { id: "social", label: "Discovery Hub", icon: Radar, group: "Core", badge: highIntentSocial || undefined },
     { id: "outreach", label: "Outreach Queue", icon: Send, group: "Core", badge: pendingApprovals || undefined },
     { id: "agent", label: "AI Research Desk", icon: Sparkles, group: "Workspace" },
     { id: "profiles", label: "CV & Settings", icon: FileText, group: "Workspace" },

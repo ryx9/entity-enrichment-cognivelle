@@ -8,6 +8,9 @@ import {
   Mail,
   Send,
   Filter,
+  Download,
+  Trash2,
+  Layers,
 } from "lucide-react";
 import { api } from "../api";
 import type { JobLead, TeamMember, WorkspaceMode } from "../types";
@@ -134,11 +137,34 @@ export function JobsHub({
 
   const handleDraft = async (job: JobLead) => {
     try {
-      await api.draftJob(job.id);
-      notify("success", `Draft queued for ${job.company} — review in Outreach Queue`);
+      const res = await api.draftJob(job.id);
+      notify("success", `Draft queued for ${job.company} (${res.engine || "template"}) — check Outreach Queue`);
       await load();
       onStatsChange();
       setSelected(null);
+    } catch (e) {
+      notify("error", (e as Error).message);
+    }
+  };
+
+  const handleBatchDraft = async () => {
+    try {
+      const res = await api.batchDraftJobs(10, false);
+      notify("success", `Queued ${res.drafted} drafts for top qualified jobs`);
+      await load();
+      onStatsChange();
+    } catch (e) {
+      notify("error", (e as Error).message);
+    }
+  };
+
+  const handleDelete = async (id: string) => {
+    try {
+      await api.deleteJob(id);
+      notify("info", "Job lead deleted");
+      setSelected(null);
+      await load();
+      onStatsChange();
     } catch (e) {
       notify("error", (e as Error).message);
     }
@@ -187,6 +213,12 @@ export function JobsHub({
             <Sparkles className={`h-3.5 w-3.5 text-amber-400 ${screening ? "animate-pulse" : ""}`} />
             {screening ? "Scoring…" : "Score Pending"}
           </button>
+          <button onClick={handleBatchDraft} className="btn-secondary text-xs">
+            <Layers className="h-3.5 w-3.5 text-sky-400" /> Draft Top 10
+          </button>
+          <a href="/api/export/jobs" className="btn-secondary text-xs">
+            <Download className="h-3.5 w-3.5" /> CSV
+          </a>
           <button onClick={() => setAddOpen(true)} className="btn-primary text-xs">
             <Plus className="h-3.5 w-3.5" /> Add Lead
           </button>
@@ -409,6 +441,12 @@ export function JobsHub({
                 className="btn-ghost text-xs"
               >
                 Skip Lead
+              </button>
+              <button
+                onClick={() => handleDelete(selected.id)}
+                className="btn-danger text-xs ml-auto"
+              >
+                <Trash2 className="h-3.5 w-3.5" /> Delete
               </button>
             </div>
           </div>

@@ -7,7 +7,7 @@ const TITLES: Record<PageId, { title: string; desc: string }> = {
   jobs: { title: "Remote Jobs", desc: "Discover, screen, and draft applications without Google Sheets" },
   startups: { title: "Startups & Founders", desc: "Show HN, YC Launches, and Funding News outreach hub" },
   clients: { title: "Client CRM", desc: "Business directory, Kanban pipeline, contacts & follow-ups" },
-  social: { title: "Reddit & Facebook Search", desc: "Hunt clients & remote gigs directly from communities" },
+  social: { title: "Lead Discovery Hub", desc: "Reddit, Facebook, Google Maps (pymapscraper) & Website Contact Crawler" },
   outreach: { title: "Outreach & Review Queue", desc: "Approve job applications, client emails, WhatsApp & blacklist" },
   team: { title: "Solo & Team Mode", desc: "Switch smoothly between solo operator and multi-member team" },
   agent: { title: "AI Research Desk", desc: "Groq-powered assistant with live workspace context" },

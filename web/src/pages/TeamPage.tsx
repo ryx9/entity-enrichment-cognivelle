@@ -141,8 +141,21 @@ export function TeamPage({
                     {m.role} · {m.email || "no email"} · {m.contact_number}
                   </div>
                 </div>
-                <div className="flex items-center gap-3 text-xs">
-                  <span className="text-zinc-400 tabular-nums">{m.active_clients || 0} clients · {m.active_jobs || 0} jobs</span>
+                <div className="flex items-center gap-2 text-xs">
+                  <span className="text-zinc-400 tabular-nums mr-1">{m.active_clients || 0} clients · {m.active_jobs || 0} jobs</span>
+                  <button
+                    onClick={async () => {
+                      try {
+                        await api.testTeamWhatsapp(m.id);
+                        notify("success", `Test WhatsApp alert sent to ${m.name}`);
+                      } catch (err) {
+                        notify("error", (err as Error).message);
+                      }
+                    }}
+                    className="btn-ghost text-xs py-1 px-2 border border-zinc-800"
+                  >
+                    Test WA
+                  </button>
                   <button onClick={() => toggleActive(m)} className="btn-secondary text-xs py-1 px-2.5">
                     {m.is_active ? "Pause" : "Activate"}
                   </button>

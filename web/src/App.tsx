@@ -78,7 +78,7 @@ export function App() {
           refreshing={refreshing}
         />
         <main className="flex-1 overflow-y-auto p-6">
-          {page === "dashboard" && <Dashboard data={overview} onNavigate={setPage} />}
+          {page === "dashboard" && <Dashboard data={overview} onNavigate={setPage} onRefresh={refreshAll} notify={notify} />}
           {page === "jobs" && (
             <JobsHub mode={mode} team={team} notify={notify} onStatsChange={refreshAll} />
           )}
