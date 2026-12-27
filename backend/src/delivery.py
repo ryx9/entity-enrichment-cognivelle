@@ -257,3 +257,90 @@ def queue_job_followup(email_id: int) -> dict[str, Any]:
             (orig["lead_id"], subject, body, body, orig["recipient"], orig["cv"], now_iso()),
         )
         return dict(conn.execute("SELECT * FROM oa_emails WHERE id = ?", (cur.lastrowid,)).fetchone())
+
+
+def send_all_pending_job_emails(limit: int = 15) -> dict[str, Any]:
+    """Batch-send all pending/approved job & founder emails via SMTP within daily cap."""
+    cfg = get_smtp_config()
+    if not cfg["configured"]:
+        return {
+            "sent": 0,
+            "skipped": 0,
+            "failed": 0,
+            "errors": [
+                "SMTP not configured. Add SMTP_USERNAME, SMTP_PASSWORD, SMTP_FROM_EMAIL to .env or mcp/.env."
+            ],
+        }
+    with get_conn() as conn:
+        rows = conn.execute(
+            """SELECT id, recipient FROM oa_emails
+               WHERE status IN ('Pending review', 'Approved', 'Local draft')
+                 AND recipient IS NOT NULL AND recipient LIKE '%@%'
+               ORDER BY id ASC
+               LIMIT ?""",
+            (max(1, min(50, limit)),),
+        ).fetchall()
+    sent = 0
+    failed = 0
+    skipped = 0
+    errors: list[str] = []
+    for r in rows:
+        try:
+            send_job_email_live(r["id"])
+            sent += 1
+        except RuntimeError as exc:
+            msg = str(exc)
+            if "cap reached" in msg.lower():
+                skipped += len(rows) - (sent + failed + skipped)
+                errors.append(msg)
+                break
+            if "suppression" in msg.lower():
+                skipped += 1
+                continue
+            failed += 1
+            errors.append(msg[:120])
+        except Exception as exc:
+            failed += 1
+            errors.append(str(exc)[:120])
+    return {"sent": sent, "skipped": skipped, "failed": failed, "errors": errors[:5]}
+
+
+def send_all_pending_client_emails(limit: int = 15) -> dict[str, Any]:
+    """Batch-send all pending client emails via SMTP."""
+    cfg = get_smtp_config()
+    if not cfg["configured"]:
+        return {
+            "sent": 0,
+            "skipped": 0,
+            "failed": 0,
+            "errors": [
+                "SMTP not configured. Add SMTP_USERNAME, SMTP_PASSWORD, SMTP_FROM_EMAIL to .env or mcp/.env."
+            ],
+        }
+    with get_conn() as conn:
+        rows = conn.execute(
+            """SELECT id FROM email_drafts
+               WHERE status = 'pending'
+                 AND recipient IS NOT NULL AND recipient LIKE '%@%'
+               ORDER BY created_at ASC
+               LIMIT ?""",
+            (max(1, min(50, limit)),),
+        ).fetchall()
+    sent = 0
+    failed = 0
+    skipped = 0
+    errors: list[str] = []
+    for r in rows:
+        try:
+            send_client_email_live(r["id"])
+            sent += 1
+        except RuntimeError as exc:
+            if "suppression" in str(exc).lower():
+                skipped += 1
+                continue
+            failed += 1
+            errors.append(str(exc)[:120])
+        except Exception as exc:
+            failed += 1
+            errors.append(str(exc)[:120])
+    return {"sent": sent, "skipped": skipped, "failed": failed, "errors": errors[:5]}

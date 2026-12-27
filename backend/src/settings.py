@@ -22,6 +22,7 @@ DEFAULT_WORKSPACE_SETTINGS: dict[str, Any] = {
     "target_early_career": True,
     "fit_threshold": 58,
     "daily_send_cap": 15,
+    "auto_send_enabled": False,
     "follow_up_delay_days": 6,
     "dedupe_window_days": 60,
     "enabled_sources": [

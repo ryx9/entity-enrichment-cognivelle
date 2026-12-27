@@ -528,6 +528,11 @@ def patch_job_email(email_id: int, payload: dict[str, Any]) -> dict[str, Any]:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
 
 
+@app.post("/api/outreach/job-emails/send-all")
+def send_all_job_emails(payload: dict[str, Any] | None = None) -> dict[str, Any]:
+    return delivery.send_all_pending_job_emails(limit=int((payload or {}).get("limit", 15)))
+
+
 @app.post("/api/outreach/job-emails/{email_id}/send")
 def send_job_email_endpoint(email_id: int) -> dict[str, Any]:
     try:
@@ -560,6 +565,11 @@ def patch_client_email(draft_id: str, payload: dict[str, Any]) -> dict[str, Any]
         return outreach.update_client_email_draft(draft_id, payload)
     except KeyError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@app.post("/api/outreach/client-emails/send-all")
+def send_all_client_emails(payload: dict[str, Any] | None = None) -> dict[str, Any]:
+    return delivery.send_all_pending_client_emails(limit=int((payload or {}).get("limit", 15)))
 
 
 @app.post("/api/outreach/client-emails/{draft_id}/send")

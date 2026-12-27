@@ -211,12 +211,22 @@ export const api = {
   patchJobEmail: (id: number, patch: Record<string, unknown>) =>
     req(`/api/outreach/job-emails/${id}`, { method: "PATCH", body: JSON.stringify(patch) }),
   sendJobEmail: (id: number) => req<{ sent: boolean; attached?: string }>(`/api/outreach/job-emails/${id}/send`, { method: "POST" }),
+  sendAllJobEmails: (limit = 15) =>
+    req<{ sent: number; skipped: number; failed: number; errors: string[] }>("/api/outreach/job-emails/send-all", {
+      method: "POST",
+      body: JSON.stringify({ limit }),
+    }),
   followupJobEmail: (id: number) => req(`/api/outreach/job-emails/${id}/followup`, { method: "POST" }),
   createClientEmail: (payload: Record<string, unknown>) =>
     req("/api/outreach/client-emails", { method: "POST", body: JSON.stringify(payload) }),
   patchClientEmail: (id: string, patch: Record<string, unknown>) =>
     req(`/api/outreach/client-emails/${id}`, { method: "PATCH", body: JSON.stringify(patch) }),
   sendClientEmail: (id: string) => req<{ sent: boolean }>(`/api/outreach/client-emails/${id}/send`, { method: "POST" }),
+  sendAllClientEmails: (limit = 15) =>
+    req<{ sent: number; skipped: number; failed: number; errors: string[] }>("/api/outreach/client-emails/send-all", {
+      method: "POST",
+      body: JSON.stringify({ limit }),
+    }),
   createWaDraft: (payload: Record<string, unknown>) =>
     req("/api/outreach/whatsapp", { method: "POST", body: JSON.stringify(payload) }),
   patchWaDraft: (id: string, patch: Record<string, unknown>) =>

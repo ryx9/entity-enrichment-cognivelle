@@ -188,16 +188,26 @@ def _score_social_intent(text: str, keywords: list[str]) -> tuple[int, str, list
 
 
 def _classify_with_groq(item: dict[str, Any]) -> dict[str, Any]:
-    """Post-filter Groq BD classifier for Reddit & Facebook leads.
+    """Post-filter Groq BD classifier with multi-key rotation & 429 retry queue."""
+    from .groq_client import call_groq_json
 
-    Runs only on posts that pass the initial keyword/heuristic filter so token
-    budget is protected. Falls back cleanly to heuristic values if no Groq key
-    is configured or if the API errors.
-    """
-    from .agent_chat import _find_groq_key
-
-    api_key = _find_groq_key()
-    if not api_key:
+    prompt = (
+        "You are an enterprise Business Development (BD) lead qualifier for a solo AI & full-stack engineer.\n"
+        "Classify this social media post that passed initial keyword filtering.\n"
+        f"Platform: {item.get('platform')}\n"
+        f"Community: {item.get('community')}\n"
+        f"Title: {item.get('title', '')[:300]}\n"
+        f"Body: {item.get('body', '')[:900]}\n\n"
+        "Return strict JSON with keys:\n"
+        "- is_lead: boolean (true if real paying client opportunity or real remote hiring post; false for self-promo/[FOR HIRE]/noise)\n"
+        "- track: 'client' | 'job' | 'skip'\n"
+        "- intent_score: integer 0-100\n"
+        "- intent_label: 'high_intent' | 'potential' | 'low' | 'skip'\n"
+        "- reason: concise 1-sentence BD rationale (max 140 chars)\n"
+        "- suggested_pitch: tailored 1-2 sentence DM/email opener if is_lead else empty string"
+    )
+    data, status = call_groq_json(prompt, max_tokens=320, temperature=0.1)
+    if status == "no_key":
         return {
             "ai_classified": 0,
             "ai_track": "",
@@ -205,62 +215,33 @@ def _classify_with_groq(item: dict[str, Any]) -> dict[str, Any]:
             "ai_suggested_pitch": "",
             "classified_by": "heuristic",
         }
-
-    try:
-        import os
-        from groq import Groq
-
-        client = Groq(api_key=api_key)
-        model = os.getenv("GROQ_CLASSIFIER_MODEL") or os.getenv("GROQ_MODEL") or "openai/gpt-oss-20b"
-        prompt = (
-            "You are an enterprise Business Development (BD) lead qualifier for a solo AI & full-stack engineer.\n"
-            "Classify this social media post that passed initial keyword filtering.\n"
-            f"Platform: {item.get('platform')}\n"
-            f"Community: {item.get('community')}\n"
-            f"Title: {item.get('title', '')[:300]}\n"
-            f"Body: {item.get('body', '')[:900]}\n\n"
-            "Return strict JSON with keys:\n"
-            "- is_lead: boolean (true if real paying client opportunity or real remote hiring post; false for self-promo/[FOR HIRE]/noise)\n"
-            "- track: 'client' | 'job' | 'skip'\n"
-            "- intent_score: integer 0-100\n"
-            "- intent_label: 'high_intent' | 'potential' | 'low' | 'skip'\n"
-            "- reason: concise 1-sentence BD rationale (max 140 chars)\n"
-            "- suggested_pitch: tailored 1-2 sentence DM/email opener if is_lead else empty string"
-        )
-        resp = client.chat.completions.create(
-            model=model,
-            messages=[{"role": "user", "content": prompt}],
-            temperature=0.1,
-            max_tokens=320,
-            response_format={"type": "json_object"},
-        )
-        data = json.loads(resp.choices[0].message.content or "{}")
-        is_lead = bool(data.get("is_lead", False))
-        track = str(data.get("track") or ("skip" if not is_lead else "client")).lower()
-        if track not in ("client", "job", "skip"):
-            track = "skip" if not is_lead else "client"
-        ai_score = max(0, min(100, int(data.get("intent_score", item.get("intent_score", 0)))))
-        ai_label = str(data.get("intent_label") or ("high_intent" if ai_score >= 70 else "potential" if ai_score >= 45 else "low")).lower()
-        if not is_lead or track == "skip":
-            ai_label = "low"
-            ai_score = min(ai_score, 35)
-        return {
-            "ai_classified": 1,
-            "ai_track": track,
-            "ai_reason": str(data.get("reason") or "")[:240],
-            "ai_suggested_pitch": str(data.get("suggested_pitch") or "")[:500],
-            "classified_by": "groq",
-            "intent_score": ai_score,
-            "intent_label": ai_label,
-        }
-    except Exception as exc:
+    if status == "rate_limited" or data is None:
         return {
             "ai_classified": 0,
             "ai_track": "",
-            "ai_reason": f"Groq unavailable ({str(exc)[:80]}) — heuristic score kept",
+            "ai_reason": "Queued for Groq retry (rate limit / transient error)" if status == "rate_limited" else f"Queued for retry ({status[:60]})",
             "ai_suggested_pitch": "",
-            "classified_by": "heuristic",
+            "classified_by": "queued",
         }
+
+    is_lead = bool(data.get("is_lead", False))
+    track = str(data.get("track") or ("skip" if not is_lead else "client")).lower()
+    if track not in ("client", "job", "skip"):
+        track = "skip" if not is_lead else "client"
+    ai_score = max(0, min(100, int(data.get("intent_score", item.get("intent_score", 0)))))
+    ai_label = str(data.get("intent_label") or ("high_intent" if ai_score >= 70 else "potential" if ai_score >= 45 else "low")).lower()
+    if not is_lead or track == "skip":
+        ai_label = "low"
+        ai_score = min(ai_score, 35)
+    return {
+        "ai_classified": 1,
+        "ai_track": track,
+        "ai_reason": str(data.get("reason") or "")[:240],
+        "ai_suggested_pitch": str(data.get("suggested_pitch") or "")[:500],
+        "classified_by": "groq",
+        "intent_score": ai_score,
+        "intent_label": ai_label,
+    }
 
 
 def _apply_ai_classification(item: dict[str, Any], *, min_heuristic_score: int = 30) -> dict[str, Any]:

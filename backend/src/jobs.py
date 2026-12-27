@@ -66,9 +66,24 @@ def _classify_startup_bucket(source: str, text: str) -> str:
     if source in ("yc_launches", "funding_news", "product_hunt"):
         return "founder_outreach"
     lower = (text or "").lower()
-    if any(k in lower for k in ("side project", "weekend project", "personal project", "hobby project", "just for fun", "learning project")):
+    # Reject hobby, toy, tutorial, blog, awesome-list, and personal scripts
+    noise_signals = (
+        "side project", "weekend project", "personal project", "hobby project",
+        "just for fun", "learning project", "i made a", "toy ", "clone of",
+        "dotfiles", "cheat sheet", "cheatsheet", "awesome ", "awesome-",
+        "blog post", "tutorial", "open-source alternative i wrote", "my portfolio",
+        "wordle", "tetris", "snake game", "pomodoro", "todo app", "cli tool for my",
+        "chrome extension i made", "browser extension i built", "weekend hack",
+    )
+    if any(k in lower for k in noise_signals):
         return "personal_project"
-    if any(k in lower for k in ("we built", "our platform", "our company", "customers", "pricing", "saas", "startup", "b2b", "teams", "api for")):
+    legit_signals = (
+        "we built", "our platform", "our company", "customers", "pricing",
+        "saas", "startup", "b2b", "teams", "api for", "enterprise", "revenue",
+        "seed", "pre-seed", "raised", "y combinator", "yc ", "paid plan",
+        "beta users", "production", "soc 2", "soc2", "workflow automation",
+    )
+    if any(k in lower for k in legit_signals):
         return "new_startup"
     return "unclear"
 
@@ -407,16 +422,8 @@ def classify_apply_channel(
     if not use_ai:
         return fallback
     try:
-        from .agent_chat import _find_groq_key
+        from .groq_client import call_groq_json
 
-        api_key = _find_groq_key()
-        if not api_key:
-            return fallback
-
-        from groq import Groq
-
-        client = Groq(api_key=api_key)
-        model = os.getenv("GROQ_CLASSIFIER_MODEL") or os.getenv("GROQ_MODEL") or "openai/gpt-oss-20b"
         prompt = (
             "Classify this job/startup lead for a solo AI & full-stack engineer who also runs a small studio called Cognivelle.\n"
             f"Source: {source}\nCompany: {company}\nRole/Title: {role}\nDetails: {text[:1000]}\n\n"
@@ -428,14 +435,12 @@ def classify_apply_channel(
             "- engagement_type: 'full_time' | 'part_time' | 'contract' | 'freelance' | 'agency_project' | 'founder_collab'\n"
             "- channel_reason: concise 1-sentence reason (max 140 chars)"
         )
-        resp = client.chat.completions.create(
-            model=model,
-            messages=[{"role": "user", "content": prompt}],
-            temperature=0.1,
-            max_tokens=180,
-            response_format={"type": "json_object"},
-        )
-        data = json.loads(resp.choices[0].message.content or "{}")
+        data, status = call_groq_json(prompt, max_tokens=180, temperature=0.1)
+        if status != "ok" or not data:
+            return {
+                **fallback,
+                "classified_by": "queued" if status == "rate_limited" else fallback["classified_by"],
+            }
         ch = str(data.get("apply_channel") or "").lower()
         if ch not in ("personal", "cognivelle"):
             return fallback

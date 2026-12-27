@@ -19,7 +19,7 @@ export function StartupsHub({
   notify: (kind: "success" | "error" | "info", text: string) => void;
   onStatsChange: () => void;
 }) {
-  const [bucket, setBucket] = useState("");
+  const [bucket, setBucket] = useState("founder_outreach");
   const [search, setSearch] = useState("");
   const [items, setItems] = useState<StartupLead[]>([]);
   const [counts, setCounts] = useState<Record<string, number>>({});

@@ -118,7 +118,7 @@ def run_unified_pipeline(
             stages["reddit"] = {"ok": False, "error": str(exc)[:200], "duration_ms": int((time.monotonic() - ts) * 1000)}
             errors.append(f"reddit: {exc}")
 
-    # Stage 5b: Facebook Live (if search router key configured)
+    # Stage 5b: Retry queued Groq classifications + Facebook Live
     if include_facebook:
         ts = time.monotonic()
         readiness = get_env_readiness()
@@ -137,6 +137,31 @@ def run_unified_pipeline(
                 stages["facebook"] = {"ok": True, "skipped": "No Facebook queries saved", "duration_ms": 0}
         else:
             stages["facebook"] = {"ok": True, "skipped": "No EXA/FIRECRAWL/TAVILY key configured", "duration_ms": 0}
+
+    # Stage 5c: Retry any queued Groq social posts from earlier rate limits
+    try:
+        from .social_search import classify_pending_social_posts
+        retried = classify_pending_social_posts(limit=6)
+        if retried["processed"]:
+            stages["groq_retry_queue"] = {"ok": True, **retried}
+    except Exception:
+        pass
+
+    # Stage 6: Auto-send pending emails if auto_send_enabled AND SMTP is configured
+    if settings.get("auto_send_enabled"):
+        ts = time.monotonic()
+        from .delivery import get_smtp_config, send_all_pending_client_emails, send_all_pending_job_emails
+        if get_smtp_config()["configured"]:
+            jr = send_all_pending_job_emails(limit=int(settings.get("daily_send_cap", 15)))
+            cr = send_all_pending_client_emails(limit=10)
+            stages["auto_send"] = {
+                "ok": jr["failed"] == 0 and cr["failed"] == 0,
+                "jobs_sent": jr["sent"],
+                "clients_sent": cr["sent"],
+                "duration_ms": int((time.monotonic() - ts) * 1000),
+            }
+        else:
+            stages["auto_send"] = {"ok": True, "skipped": "SMTP not configured", "duration_ms": 0}
 
     finished_at = now_iso()
     duration_ms = int((time.monotonic() - t0) * 1000)

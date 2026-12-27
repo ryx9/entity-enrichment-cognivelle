@@ -36,7 +36,7 @@ export function JobsHub({
   const [polling, setPolling] = useState(false);
   const [screening, setScreening] = useState(false);
 
-  const [tab, setTab] = useState<"all" | "qualified" | "no_email" | "manual">("all");
+  const [tab, setTab] = useState<"relevant" | "all" | "qualified" | "no_email" | "manual">("relevant");
   const [search, setSearch] = useState("");
   const [sourceFilter, setSourceFilter] = useState("");
   const [cvFilter, setCvFilter] = useState("");
@@ -63,6 +63,7 @@ export function JobsHub({
         source: tab === "manual" ? "manual" : sourceFilter,
         cv: cvFilter,
         apply_channel: channelFilter,
+        min_fit: tab === "relevant" ? 58 : undefined,
         status: tab === "qualified" ? "Qualified" : tab === "no_email" ? "No contact email" : "",
         owner_member_id: ownerFilter ? Number(ownerFilter) : undefined,
         limit: 120,
@@ -190,10 +191,11 @@ export function JobsHub({
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-1 rounded-lg bg-zinc-900 border border-zinc-800 p-1">
           {[
-            { id: "all", label: "All Jobs" },
-            { id: "qualified", label: "Qualified" },
+            { id: "relevant", label: "Relevant (58+)" },
+            { id: "qualified", label: "Has Email" },
             { id: "no_email", label: "Apply on Source" },
-            { id: "manual", label: "Manual Intake" },
+            { id: "manual", label: "Manual" },
+            { id: "all", label: "All Raw" },
           ].map((t) => (
             <button
               key={t.id}

@@ -146,6 +146,31 @@ export function OutreachQueue({
           <span className={data.smtp_configured ? "text-emerald-400" : "text-amber-400"}>
             {data.smtp_configured ? "SMTP ready" : "SMTP not configured"}
           </span>
+          {(tab === "jobs" || tab === "client_email") && (
+            <button
+              onClick={async () => {
+                try {
+                  const res =
+                    tab === "jobs"
+                      ? await api.sendAllJobEmails(data.daily_cap)
+                      : await api.sendAllClientEmails(data.daily_cap);
+                  notify(
+                    res.sent > 0 ? "success" : res.errors?.length ? "error" : "info",
+                    res.errors?.length
+                      ? `Sent ${res.sent}, failed ${res.failed}: ${res.errors[0]}`
+                      : `Sent ${res.sent} emails (${res.skipped} skipped)`,
+                  );
+                  load();
+                  onStatsChange();
+                } catch (e) {
+                  notify("error", (e as Error).message);
+                }
+              }}
+              className="btn-primary text-xs py-1 px-2.5"
+            >
+              <Send className="h-3 w-3" /> Send All Pending
+            </button>
+          )}
           <span>
             Sent today: <span className="text-zinc-100 font-semibold">{data.sent_today}</span> / {data.daily_cap}
           </span>
