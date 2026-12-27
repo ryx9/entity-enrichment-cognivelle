@@ -42,17 +42,17 @@ export function Dashboard({
         screen_jobs: true,
         auto_draft: true,
         auto_draft_limit: 10,
-        include_reddit: true,
+        include_reddit: false,
         include_facebook: true,
       });
       setLastPipeline(res);
       const addedJobs = Number(res.stages.poll_jobs?.new_leads || 0);
       const screened = Number(res.stages.screen_and_classify?.screened || 0);
       const drafted = Number(res.stages.auto_draft?.drafted || 0);
-      const rd = Number(res.stages.reddit?.fetched || 0);
+      const fb = Number(res.stages.facebook?.fetched || 0);
       notify?.(
         res.status === "failed" ? "error" : "success",
-        `Pipeline (${res.status}) in ${(res.duration_ms / 1000).toFixed(1)}s — ${addedJobs} new jobs, ${screened} screened, ${drafted} drafted, ${rd} Reddit`,
+        `Pipeline (${res.status}) in ${(res.duration_ms / 1000).toFixed(1)}s — ${addedJobs} new jobs, ${screened} screened, ${drafted} drafted, ${fb} FB posts`,
       );
       onRefresh?.();
     } catch (e) {

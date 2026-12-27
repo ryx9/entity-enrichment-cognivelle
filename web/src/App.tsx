@@ -62,6 +62,17 @@ export function App() {
 
   useEffect(() => {
     refreshAll();
+    const timer = setInterval(() => {
+      if (document.visibilityState === "visible") {
+        Promise.all([api.overview(), api.getTeam()])
+          .then(([ov, tm]) => {
+            setOverview(ov);
+            setTeam(tm);
+          })
+          .catch(() => undefined);
+      }
+    }, 20000);
+    return () => clearInterval(timer);
   }, [refreshAll]);
 
   const mode: WorkspaceMode = settings?.workspace_mode || overview?.workspace_mode || "solo";

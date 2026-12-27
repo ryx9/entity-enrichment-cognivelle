@@ -1,21 +1,16 @@
-"""Built-in persistent background poller for Reddit & Facebook discovery.
+"""Built-in persistent background scheduler for Facebook Groups + Remote Jobs.
 
-Runs quietly inside the FastAPI process (no fragile external cron needed) so
-social leads keep flowing into the unified SQLite DB while the app is running.
-Respects Reddit rate limits (429 backoff) and skips Facebook gracefully when no
-search router key is configured.
+Auto-runs the full unified pipeline shortly after FastAPI starts (Reddit is
+intentionally ignored), persists all filtered & Groq-classified leads to
+``workspace/.enrichment_contacts.sqlite3``, and repeats on interval.
 """
 
 from __future__ import annotations
 
 import threading
-import time
 from typing import Any
 
 from .db import now_iso
-from .services import get_env_readiness
-from .settings import get_workspace_settings
-from .social_search import search_facebook_live, search_reddit_live
 
 
 class SocialPoller:
@@ -24,12 +19,16 @@ class SocialPoller:
         self._stop_event = threading.Event()
         self._thread: threading.Thread | None = None
         self.enabled: bool = False
-        self.interval_seconds: int = 900  # 15 min conservative default
+        self.interval_seconds: int = 900  # 15 min
         self.last_run_at: str | None = None
-        self.last_reddit_status: str = "idle"
+        self.last_reddit_status: str = "skipped (ignored)"
         self.last_facebook_status: str = "idle"
+        self.last_jobs_status: str = "idle"
         self.last_reddit_count: int = 0
         self.last_facebook_count: int = 0
+        self.last_jobs_new: int = 0
+        self.last_jobs_screened: int = 0
+        self.last_pipeline_status: str = "idle"
         self.runs: int = 0
         self._backoff_seconds: int = 0
 
@@ -42,7 +41,7 @@ class SocialPoller:
                 return self.status()
             self._stop_event.clear()
             self.enabled = True
-            self._thread = threading.Thread(target=self._loop, name="social-poller", daemon=True)
+            self._thread = threading.Thread(target=self._loop, name="unified-pipeline-scheduler", daemon=True)
             self._thread.start()
             return self.status()
 
@@ -53,42 +52,48 @@ class SocialPoller:
             return self.status()
 
     def run_once(self) -> dict[str, Any]:
-        settings = get_workspace_settings()
-        readiness = get_env_readiness()
+        from .pipeline import run_unified_pipeline
+
         self.last_run_at = now_iso()
         self.runs += 1
+        self.last_reddit_status = "skipped (ignored)"
 
-        # Reddit polling is skipped by default (use Facebook + Remote Jobs focus)
-        self.last_reddit_status = "skipped (disabled in favor of Facebook)"
+        try:
+            res = run_unified_pipeline(
+                poll_jobs=True,
+                screen_jobs=True,
+                auto_draft=True,
+                auto_draft_limit=10,
+                include_reddit=False,
+                include_facebook=True,
+            )
+            stages = res.get("stages") or {}
+            poll = stages.get("poll_jobs") or {}
+            scr = stages.get("screen_and_classify") or {}
+            fb = stages.get("facebook") or {}
 
-        # Facebook live search (strictly scoped to facebook.com via Exa/Tavily/Firecrawl)
-        if readiness.get("search_router"):
-            queries = settings.get("facebook_queries") or []
-            if queries:
-                try:
-                    fb = search_facebook_live(
-                        query=queries[self.runs % len(queries)],
-                        keywords=settings.get("reddit_keywords"),
-                        max_results=8,
-                        save=True,
-                    )
-                    if fb.get("error"):
-                        self.last_facebook_status = str(fb["error"])[:180]
-                    else:
-                        self.last_facebook_count = int(fb.get("count", 0))
-                        self.last_facebook_status = f"ok ({self.last_facebook_count} posts, {fb.get('groq_classified', 0)} Groq)"
-                except Exception as exc:
-                    self.last_facebook_status = f"error: {str(exc)[:140]}"
+            self.last_pipeline_status = str(res.get("status") or "ok")
+            self.last_jobs_new = int(poll.get("new_leads", 0))
+            self.last_jobs_screened = int(scr.get("screened", 0))
+            self.last_jobs_status = f"ok (+{self.last_jobs_new} new, {self.last_jobs_screened} screened)"
+
+            if fb.get("error"):
+                self.last_facebook_status = str(fb["error"])[:180]
+            elif fb.get("skipped"):
+                self.last_facebook_status = f"skipped ({fb['skipped']})"
             else:
-                self.last_facebook_status = "skipped (no saved Facebook queries)"
-        else:
-            self.last_facebook_status = "waiting for EXA/FIRECRAWL/TAVILY key in mcp/.env"
+                self.last_facebook_count = int(fb.get("fetched", 0))
+                self.last_facebook_status = f"ok ({self.last_facebook_count} posts, {fb.get('groq_classified', 0)} Groq)"
+        except Exception as exc:
+            self.last_pipeline_status = "failed"
+            self.last_facebook_status = f"error: {str(exc)[:140]}"
+            self.last_jobs_status = f"error: {str(exc)[:140]}"
 
         return self.status()
 
     def _loop(self) -> None:
-        # Initial slight delay so server startup stays instantaneous
-        if self._stop_event.wait(3.0):
+        # Short delay so HTTP server is immediately ready before auto-pipeline starts
+        if self._stop_event.wait(2.0):
             return
         while not self._stop_event.is_set():
             if self.enabled:
@@ -97,17 +102,21 @@ class SocialPoller:
             self._stop_event.wait(wait_for)
 
     def status(self) -> dict[str, Any]:
-        import shutil
         return {
             "running": bool(self.enabled and self._thread and self._thread.is_alive()),
             "interval_seconds": self.interval_seconds,
             "backoff_seconds": self._backoff_seconds,
             "runs": self.runs,
             "last_run_at": self.last_run_at,
-            "rdt_installed": bool(shutil.which("rdt")),
+            "pipeline_status": self.last_pipeline_status,
+            "jobs": {
+                "status": self.last_jobs_status,
+                "last_new": self.last_jobs_new,
+                "last_screened": self.last_jobs_screened,
+            },
             "reddit": {
                 "status": self.last_reddit_status,
-                "last_count": self.last_reddit_count,
+                "last_count": 0,
             },
             "facebook": {
                 "status": self.last_facebook_status,
