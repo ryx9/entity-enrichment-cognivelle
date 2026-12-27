@@ -1,0 +1,26 @@
+[project]
+name = "cognivelle-command-center"
+version = "1.0.0"
+description = "Unified backend API for Client Hunting, Remote Job Hunting, Social Search, Outreach & CRM"
+requires-python = ">=3.12"
+dependencies = [
+    "fastapi>=0.115.0",
+    "uvicorn[standard]>=0.34.0",
+    "pydantic>=2.9.0",
+    "PyYAML>=6.0.2",
+    "python-dotenv>=1.0.1",
+    "httpx>=0.28.0",
+    "feedparser>=6.0.11",
+    "beautifulsoup4>=4.12.3",
+    "groq>=0.18.0",
+    "dnspython>=2.7.0",
+    "email-validator>=2.2.0",
+    "protego>=0.3.1",
+    "openpyxl>=3.1.5",
+    "python-multipart>=0.0.18",
+]
+
+[dependency-groups]
+dev = [
+    "pytest>=8.3.0",
+]

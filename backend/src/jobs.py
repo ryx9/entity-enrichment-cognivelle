@@ -1,0 +1,622 @@
+"""Remote Jobs & Startup Discovery engine (zero Google Sheets!).
+
+Reuses ``outreach_core.sources`` adapters directly and stores everything in
+the unified SQLite database under ``oa_*`` tables.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import re
+import sys
+import uuid
+from collections import Counter
+from time import time
+from typing import Any
+
+import httpx
+
+from .db import REPO_DIR, get_conn, now_iso
+from .settings import get_workspace_settings, list_cv_profiles
+
+if str(REPO_DIR) not in sys.path:
+    sys.path.insert(0, str(REPO_DIR))
+
+from outreach_core.sources.ats import ats_jobs
+from outreach_core.sources.discovery import funding_news, product_hunt, yc_launches
+from outreach_core.sources.feeds import BOARDS, board_jobs, wwr_jobs
+from outreach_core.sources.hn import hiring_jobs, show_hn
+from outreach_core.sources.job_http import USER_AGENT, JobHTTP, SourceError
+from outreach_core.sources.job_types import JobLead
+
+STARTUP_SOURCES = ("show_hn", "yc_launches", "funding_news", "product_hunt")
+ALL_SOURCES = (
+    "hn",
+    "remoteok",
+    "wwr",
+    "remotive",
+    "himalayas",
+    "jobicy",
+    "arbeitnow",
+    "show_hn",
+    "funding_news",
+    "yc_launches",
+    "product_hunt",
+    "greenhouse",
+    "lever",
+    "ashby",
+)
+
+
+def _domain_from_url(url: str | None) -> str:
+    if not url:
+        return ""
+    m = re.match(r"https?://(?:www\.)?([^/:?#]+)", url.strip(), re.I)
+    return m.group(1).lower() if m else ""
+
+
+def _signature(company: str, role: str, domain: str) -> str:
+    norm = re.sub(r"\s+", " ", f"{company}|{role}|{domain}".lower()).strip()
+    return hashlib.sha256(norm.encode("utf-8")).hexdigest()[:24]
+
+
+def _classify_startup_bucket(source: str, text: str) -> str:
+    if source in ("yc_launches", "funding_news", "product_hunt"):
+        return "founder_outreach"
+    lower = (text or "").lower()
+    if any(k in lower for k in ("side project", "weekend project", "personal project", "hobby project", "just for fun", "learning project")):
+        return "personal_project"
+    if any(k in lower for k in ("we built", "our platform", "our company", "customers", "pricing", "saas", "startup", "b2b", "teams", "api for")):
+        return "new_startup"
+    return "unclear"
+
+
+def _save_job_lead(conn, lead: JobLead, now_ts: int) -> bool:
+    existing = conn.execute(
+        "SELECT lead_id FROM oa_job_observations WHERE source = ? AND external_id = ?",
+        (lead.source, lead.external_id),
+    ).fetchone()
+    if existing:
+        conn.execute(
+            "UPDATE oa_job_observations SET last_seen = ?, expires_at = ? WHERE source = ? AND external_id = ?",
+            (now_ts, lead.expires_at, lead.source, lead.external_id),
+        )
+        return False
+
+    by_link = conn.execute(
+        "SELECT lead_id FROM oa_job_observations WHERE canonical_link = ? LIMIT 1",
+        (lead.source_link,),
+    ).fetchone()
+    if by_link:
+        return False
+
+    lead_id = str(uuid.uuid4())
+    sig = _signature(lead.company, lead.role, lead.domain)
+    domain = lead.domain or _domain_from_url(lead.website or lead.source_link)
+    status = "Startup discovery" if lead.source in STARTUP_SOURCES else "New"
+    conn.execute(
+        """INSERT INTO oa_leads
+           (id, domain, company, role, source, hash, status, source_link, contact_email,
+            location, apply_through_source, notes, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+        (
+            lead_id,
+            domain,
+            lead.company[:200],
+            (lead.role or "")[:200],
+            lead.source,
+            sig,
+            status,
+            lead.source_link,
+            lead.contact_email or None,
+            lead.location or None,
+            1 if lead.apply_through_source else 0,
+            (lead.raw_text or "")[:4000] if lead.raw_text else None,
+            now_iso(),
+        ),
+    )
+    payload_json = json.dumps(lead.model_dump())
+    conn.execute(
+        """INSERT INTO oa_job_observations
+           (source, external_id, lead_id, canonical_link, signature, payload_json, first_seen, last_seen, expires_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+        (
+            lead.source,
+            lead.external_id,
+            lead_id,
+            lead.source_link,
+            sig,
+            payload_json,
+            now_ts,
+            now_ts,
+            lead.expires_at,
+        ),
+    )
+    if lead.source in STARTUP_SOURCES:
+        bucket = _classify_startup_bucket(lead.source, f"{lead.company} {lead.role} {lead.raw_text}")
+        conn.execute(
+            """INSERT OR IGNORE INTO oa_startup_triage (lead_id, bucket, status, notes, updated_at)
+               VALUES (?, ?, 'New', '', ?)""",
+            (lead_id, bucket, now_iso()),
+        )
+    return True
+
+
+def _fetch_source(http: JobHTTP, settings: dict[str, Any], source: str):
+    if source in BOARDS:
+        return board_jobs(http, source)
+    if source in ("greenhouse", "lever", "ashby"):
+        slugs = (settings.get("ats_company_slugs") or {}).get(source, [])
+        return ats_jobs(http, source, slugs)
+    if source == "product_hunt":
+        return product_hunt(http, os.getenv("PRODUCT_HUNT_TOKEN", ""))
+    adapters = {
+        "hn": hiring_jobs,
+        "wwr": wwr_jobs,
+        "show_hn": show_hn,
+        "yc_launches": yc_launches,
+        "funding_news": funding_news,
+    }
+    return adapters[source](http)
+
+
+def poll_sources(sources: list[str] | None = None) -> dict[str, Any]:
+    settings = get_workspace_settings()
+    targets = sources or settings.get("enabled_sources", ["hn", "remoteok", "wwr"])
+    targets = [s for s in dict.fromkeys(targets) if s in ALL_SOURCES]
+    now_ts = int(time())
+    summary: dict[str, dict[str, Any]] = {}
+
+    with httpx.Client(
+        headers={"User-Agent": USER_AGENT},
+        timeout=15.0,
+        follow_redirects=False,
+    ) as client:
+        http = JobHTTP(client)
+        for src in targets:
+            counts: Counter[str] = Counter()
+            try:
+                if src in ("greenhouse", "lever", "ashby") and not (settings.get("ats_company_slugs") or {}).get(src):
+                    summary[src] = {"skipped": 1, "reason": "No board slugs configured"}
+                    continue
+                if src == "product_hunt" and not os.getenv("PRODUCT_HUNT_TOKEN"):
+                    summary[src] = {"skipped": 1, "reason": "PRODUCT_HUNT_TOKEN not set"}
+                    continue
+                leads = list(_fetch_source(http, settings, src))
+                with get_conn() as conn:
+                    for lead in leads:
+                        if lead.expires_at is not None and lead.expires_at <= now_ts:
+                            counts["expired"] += 1
+                            continue
+                        if _save_job_lead(conn, lead, now_ts):
+                            counts["new"] += 1
+                        else:
+                            counts["existing"] += 1
+                    conn.execute(
+                        """INSERT INTO oa_job_source_polls (source, last_poll)
+                           VALUES (?, ?)
+                           ON CONFLICT(source) DO UPDATE SET last_poll = excluded.last_poll""",
+                        (src, now_ts),
+                    )
+                summary[src] = dict(counts)
+            except (SourceError, httpx.HTTPError, Exception) as exc:
+                summary[src] = {"errors": 1, "message": str(exc)[:180]}
+    return {"polled_at": now_iso(), "results": summary}
+
+
+def score_heuristic(
+    role: str,
+    company: str,
+    text: str,
+    location: str,
+    source: str,
+    settings: dict[str, Any],
+) -> tuple[int, str, str, str, int]:
+    """Fast, deterministic fit score + CV routing (works with zero API keys!)."""
+    role_kw = settings.get("role_keywords") or {}
+    title_l = (role or "").lower()
+    body_l = f"{company} {role} {text} {location}".lower()
+
+    best_cv = "general"
+    best_hits: list[str] = []
+    best_weight = 0
+    for cv_type in ("ai_ml", "web", "general"):
+        kws = [str(k).lower() for k in role_kw.get(cv_type, [])]
+        title_hits = [k for k in kws if k in title_l]
+        body_hits = [k for k in kws if k in body_l and k not in title_hits]
+        weight = len(title_hits) * 3 + len(body_hits)
+        if weight > best_weight:
+            best_weight = weight
+            best_cv = cv_type
+            best_hits = (title_hits + body_hits)[:6]
+
+    score = 35 + min(40, best_weight * 5)
+    reasons: list[str] = []
+
+    if best_hits:
+        reasons.append(f"Matched {best_cv}: {', '.join(best_hits[:4])}")
+    else:
+        reasons.append("Weak keyword overlap")
+
+    is_remote = 1
+    remote_signals = ("remote", "worldwide", "anywhere", "global", "async", "wfh", "distributed")
+    if any(s in body_l for s in remote_signals) or source in ("remoteok", "wwr", "remotive", "himalayas", "jobicy", "manual"):
+        score += 12
+        reasons.append("Remote signal found")
+    else:
+        is_remote = 0
+        score -= 12
+        reasons.append("No explicit remote signal")
+
+    if settings.get("target_early_career"):
+        if re.search(r"\b(staff|principal|director|vp|head of|architect)\b", title_l):
+            score -= 22
+            reasons.append("Senior/executive title penalty")
+        elif re.search(r"\b(senior|sr\.)\b", title_l):
+            score -= 12
+            reasons.append("Senior title penalty")
+        elif re.search(r"\b(junior|jr\.?|intern|entry|associate|new grad|early career)\b", title_l):
+            score += 10
+            reasons.append("Early-career friendly")
+
+    score = max(0, min(100, score))
+    cv_reason = f"Selected {best_cv} CV based on {', '.join(best_hits[:3]) or 'general fallback'}"
+    return score, "; ".join(reasons), best_cv, cv_reason, is_remote
+
+
+def screen_pending_jobs(limit: int = 40) -> dict[str, Any]:
+    settings = get_workspace_settings()
+    threshold = int(settings.get("fit_threshold", 58))
+    counts: Counter[str] = Counter()
+
+    with get_conn() as conn:
+        rows = conn.execute(
+            """SELECT l.*, o.payload_json
+               FROM oa_leads l
+               LEFT JOIN oa_job_observations o ON o.lead_id = l.id
+               WHERE l.status IN ('New', 'Pending screen')
+                 AND l.source NOT IN ('show_hn', 'yc_launches', 'funding_news', 'product_hunt')
+               ORDER BY (l.source = 'manual') DESC, l.created_at DESC
+               LIMIT ?""",
+            (limit,),
+        ).fetchall()
+
+        for r in rows:
+            raw_text = r["notes"] or ""
+            if r["payload_json"]:
+                try:
+                    raw_text = json.loads(r["payload_json"]).get("raw_text") or raw_text
+                except json.JSONDecodeError:
+                    pass
+            fit, score_reason, cv, cv_reason, is_remote = score_heuristic(
+                r["role"] or "",
+                r["company"] or "",
+                raw_text,
+                r["location"] or "",
+                r["source"] or "",
+                settings,
+            )
+            if fit >= threshold and is_remote:
+                status = "Qualified" if r["contact_email"] else "No contact email"
+            else:
+                status = "Skipped"
+            conn.execute(
+                "UPDATE oa_leads SET fit = ?, cv = ?, status = ? WHERE id = ?",
+                (fit, cv, status, r["id"]),
+            )
+            conn.execute(
+                """INSERT INTO oa_lead_assessments (lead_id, score_reason, cv_reason, company_text, is_remote, assessed_at)
+                   VALUES (?, ?, ?, '', ?, ?)
+                   ON CONFLICT(lead_id) DO UPDATE SET
+                     score_reason = excluded.score_reason,
+                     cv_reason = excluded.cv_reason,
+                     is_remote = excluded.is_remote,
+                     assessed_at = excluded.assessed_at""",
+                (r["id"], score_reason, cv_reason, is_remote, now_iso()),
+            )
+            counts[status] += 1
+    return {"screened": sum(counts.values()), "breakdown": dict(counts)}
+
+
+def create_manual_job_lead(payload: dict[str, Any]) -> dict[str, Any]:
+    company = str(payload.get("company") or "").strip()
+    if not company:
+        raise ValueError("company is required")
+    role = str(payload.get("role") or payload.get("role_hint") or "").strip() or "Developer"
+    contact_email = str(payload.get("contact_email") or "").strip()
+    source_link = str(payload.get("source_link") or payload.get("website") or "").strip()
+    location = str(payload.get("location") or "Remote").strip()
+    notes = str(payload.get("notes") or "").strip()
+    owner_member_id = payload.get("owner_member_id")
+    source = str(payload.get("source") or "manual").strip()
+
+    settings = get_workspace_settings()
+    fit, score_reason, cv, cv_reason, is_remote = score_heuristic(
+        role, company, notes, location, source, settings
+    )
+    status = "Qualified" if fit >= int(settings.get("fit_threshold", 58)) else "New"
+    if not contact_email and status == "Qualified":
+        status = "No contact email"
+
+    lead_id = str(uuid.uuid4())
+    domain = _domain_from_url(source_link)
+    with get_conn() as conn:
+        conn.execute(
+            """INSERT INTO oa_leads
+               (id, domain, company, role, source, hash, status, fit, cv, owner_member_id,
+                source_link, contact_email, location, apply_through_source, notes, created_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)""",
+            (
+                lead_id,
+                domain,
+                company,
+                role,
+                source,
+                _signature(company, role, domain),
+                status,
+                fit,
+                cv,
+                owner_member_id,
+                source_link or None,
+                contact_email or None,
+                location,
+                notes or None,
+                now_iso(),
+            ),
+        )
+        conn.execute(
+            """INSERT INTO oa_lead_assessments (lead_id, score_reason, cv_reason, company_text, is_remote, assessed_at)
+               VALUES (?, ?, ?, '', ?, ?)""",
+            (lead_id, score_reason, cv_reason, is_remote, now_iso()),
+        )
+    return get_job_lead(lead_id)
+
+
+def get_job_lead(lead_id: str) -> dict[str, Any]:
+    with get_conn() as conn:
+        row = conn.execute(
+            """SELECT l.*, a.score_reason, a.cv_reason, a.is_remote,
+                      o.canonical_link, o.payload_json,
+                      t.name AS owner_name
+               FROM oa_leads l
+               LEFT JOIN oa_lead_assessments a ON a.lead_id = l.id
+               LEFT JOIN oa_job_observations o ON o.lead_id = l.id
+               LEFT JOIN team_members t ON t.id = l.owner_member_id
+               WHERE l.id = ?""",
+            (lead_id,),
+        ).fetchone()
+    if not row:
+        raise KeyError("Job lead not found")
+    item = dict(row)
+    raw_text = item.get("notes") or ""
+    if item.get("payload_json"):
+        try:
+            payload = json.loads(item["payload_json"])
+            raw_text = payload.get("raw_text") or raw_text
+            if not item.get("source_link"):
+                item["source_link"] = payload.get("source_link") or item.get("canonical_link")
+        except json.JSONDecodeError:
+            pass
+    item["description"] = raw_text
+    item.pop("payload_json", None)
+    return item
+
+
+def list_job_leads(
+    *,
+    search: str = "",
+    status: str = "",
+    source: str = "",
+    cv: str = "",
+    min_fit: int | None = None,
+    has_email: bool | None = None,
+    owner_member_id: int | None = None,
+    exclude_startups: bool = True,
+    limit: int = 100,
+    offset: int = 0,
+) -> dict[str, Any]:
+    clauses: list[str] = []
+    params: list[Any] = []
+
+    if exclude_startups and not source:
+        clauses.append("l.source NOT IN ('show_hn', 'yc_launches', 'funding_news', 'product_hunt')")
+    if search:
+        like = f"%{search}%"
+        clauses.append("(l.company LIKE ? OR l.role LIKE ? OR l.domain LIKE ? OR l.location LIKE ?)")
+        params.extend([like, like, like, like])
+    if status:
+        clauses.append("l.status = ?")
+        params.append(status)
+    if source:
+        clauses.append("l.source = ?")
+        params.append(source)
+    if cv:
+        clauses.append("l.cv = ?")
+        params.append(cv)
+    if min_fit is not None:
+        clauses.append("COALESCE(l.fit, 0) >= ?")
+        params.append(min_fit)
+    if has_email is True:
+        clauses.append("l.contact_email IS NOT NULL AND l.contact_email != ''")
+    elif has_email is False:
+        clauses.append("(l.contact_email IS NULL OR l.contact_email = '')")
+    if owner_member_id is not None:
+        clauses.append("l.owner_member_id = ?")
+        params.append(owner_member_id)
+
+    where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+    with get_conn() as conn:
+        total = conn.execute(f"SELECT COUNT(*) FROM oa_leads l {where}", params).fetchone()[0]
+        rows = conn.execute(
+            f"""SELECT l.*, a.score_reason, a.cv_reason, a.is_remote,
+                       t.name AS owner_name
+                FROM oa_leads l
+                LEFT JOIN oa_lead_assessments a ON a.lead_id = l.id
+                LEFT JOIN team_members t ON t.id = l.owner_member_id
+                {where}
+                ORDER BY COALESCE(l.fit, -1) DESC, l.created_at DESC
+                LIMIT ? OFFSET ?""",
+            [*params, limit, offset],
+        ).fetchall()
+        sources_rows = conn.execute(
+            "SELECT source, COUNT(*) AS cnt FROM oa_leads GROUP BY source ORDER BY cnt DESC"
+        ).fetchall()
+        status_rows = conn.execute(
+            "SELECT status, COUNT(*) AS cnt FROM oa_leads GROUP BY status ORDER BY cnt DESC"
+        ).fetchall()
+        poll_rows = conn.execute("SELECT source, last_poll FROM oa_job_source_polls").fetchall()
+
+    return {
+        "total": total,
+        "items": [dict(r) for r in rows],
+        "facets": {
+            "sources": [dict(r) for r in sources_rows],
+            "statuses": [dict(r) for r in status_rows],
+            "last_polls": {r["source"]: r["last_poll"] for r in poll_rows},
+        },
+    }
+
+
+def update_job_lead(lead_id: str, patch: dict[str, Any]) -> dict[str, Any]:
+    allowed = {"status", "contact_email", "notes", "owner_member_id", "cv", "fit", "role", "location"}
+    updates: list[str] = []
+    params: list[Any] = []
+    for k, v in patch.items():
+        if k in allowed:
+            updates.append(f"{k} = ?")
+            params.append(v)
+    if not updates:
+        return get_job_lead(lead_id)
+    params.append(lead_id)
+    with get_conn() as conn:
+        conn.execute(f"UPDATE oa_leads SET {', '.join(updates)} WHERE id = ?", params)
+    return get_job_lead(lead_id)
+
+
+def list_startups(bucket: str = "", search: str = "", limit: int = 120) -> dict[str, Any]:
+    clauses = ["l.source IN ('show_hn', 'yc_launches', 'funding_news', 'product_hunt')"]
+    params: list[Any] = []
+    if bucket:
+        clauses.append("COALESCE(s.bucket, 'new_startup') = ?")
+        params.append(bucket)
+    if search:
+        like = f"%{search}%"
+        clauses.append("(l.company LIKE ? OR l.role LIKE ? OR l.domain LIKE ?)")
+        params.extend([like, like, like])
+    where = "WHERE " + " AND ".join(clauses)
+    with get_conn() as conn:
+        rows = conn.execute(
+            f"""SELECT l.*,
+                       COALESCE(s.bucket, 'new_startup') AS bucket,
+                       COALESCE(s.status, 'New') AS triage_status,
+                       COALESCE(s.notes, '') AS triage_notes,
+                       s.updated_at AS triage_updated_at
+                FROM oa_leads l
+                LEFT JOIN oa_startup_triage s ON s.lead_id = l.id
+                {where}
+                ORDER BY l.created_at DESC
+                LIMIT ?""",
+            [*params, limit],
+        ).fetchall()
+        bucket_counts = conn.execute(
+            """SELECT COALESCE(s.bucket, 'new_startup') AS bucket, COUNT(*) AS cnt
+               FROM oa_leads l
+               LEFT JOIN oa_startup_triage s ON s.lead_id = l.id
+               WHERE l.source IN ('show_hn', 'yc_launches', 'funding_news', 'product_hunt')
+               GROUP BY bucket"""
+        ).fetchall()
+    return {
+        "items": [dict(r) for r in rows],
+        "counts": {r["bucket"]: r["cnt"] for r in bucket_counts},
+    }
+
+
+def update_startup_triage(lead_id: str, patch: dict[str, Any]) -> dict[str, Any]:
+    with get_conn() as conn:
+        cur = conn.execute(
+            "SELECT bucket, status, notes FROM oa_startup_triage WHERE lead_id = ?",
+            (lead_id,),
+        ).fetchone()
+        bucket = patch.get("bucket") or (cur["bucket"] if cur else "new_startup")
+        status = patch.get("status") or (cur["status"] if cur else "New")
+        notes = patch.get("notes") if patch.get("notes") is not None else (cur["notes"] if cur else "")
+        conn.execute(
+            """INSERT INTO oa_startup_triage (lead_id, bucket, status, notes, updated_at)
+               VALUES (?, ?, ?, ?, ?)
+               ON CONFLICT(lead_id) DO UPDATE SET
+                 bucket = excluded.bucket,
+                 status = excluded.status,
+                 notes = excluded.notes,
+                 updated_at = excluded.updated_at""",
+            (lead_id, bucket, status, notes, now_iso()),
+        )
+    return {"lead_id": lead_id, "bucket": bucket, "status": status, "notes": notes}
+
+
+def draft_job_email(lead_id: str, custom_note: str = "") -> dict[str, Any]:
+    """Generate a tailored outreach/application email draft (template + CV profile)."""
+    lead = get_job_lead(lead_id)
+    settings = get_workspace_settings()
+    cv_type = lead.get("cv") or "general"
+    profiles = {p["role_type"]: p["profile"] for p in list_cv_profiles()}
+    prof = profiles.get(cv_type) or profiles.get("general") or {}
+
+    name = prof.get("name") or settings.get("operator_name") or "Applicant"
+    summary = prof.get("summary") or "AI and full-stack developer building production web and automation systems."
+    projects = prof.get("projects") or []
+    proj_lines = []
+    for p in projects[:2]:
+        if isinstance(p, dict) and p.get("name"):
+            line = f"- {p['name']}: {p.get('one_liner', '')}".strip()
+            if p.get("link"):
+                line += f" ({p['link']})"
+            proj_lines.append(line)
+    proj_block = "\n".join(proj_lines)
+    role_label = lead.get("role") or "engineering collaboration"
+    company = lead.get("company") or "your team"
+
+    is_founder = lead.get("source") in STARTUP_SOURCES
+    if is_founder:
+        subject = f"Would love to help {company} build faster"
+        body = (
+            f"Hi {company} team,\n\n"
+            f"I saw {company} recently and really liked what you're building. "
+            f"I'm {name}, an {summary.lower() if not summary.startswith('AI') else summary}\n\n"
+            f"A couple of relevant projects:\n{proj_block}\n\n"
+            f"{custom_note + chr(10) + chr(10) if custom_note else ''}"
+            f"If you need an extra pair of hands on product engineering, AI features, or automation, "
+            f"I'd love to connect. I've attached my CV for context.\n\n"
+            f"Best,\n{name}"
+        )
+    else:
+        subject = f"Application: {role_label} at {company}"
+        body = (
+            f"Hi {company} hiring team,\n\n"
+            f"I'm reaching out about the {role_label} role. I'm {name} — {summary}\n\n"
+            f"Relevant work:\n{proj_block}\n\n"
+            f"{custom_note + chr(10) + chr(10) if custom_note else ''}"
+            f"I've attached my {cv_type.replace('_', '/').upper()} CV and would be glad to share a quick walkthrough "
+            f"or answer any questions.\n\n"
+            f"Best regards,\n{name}"
+        )
+
+    with get_conn() as conn:
+        cur = conn.execute(
+            """INSERT INTO oa_emails
+               (lead_id, subject, original_body, final_body, kind, status, recipient, cv, created_at)
+               VALUES (?, ?, ?, ?, 'initial', 'Pending review', ?, ?, ?)""",
+            (lead_id, subject, body, body, lead.get("contact_email") or "", cv_type, now_iso()),
+        )
+        conn.execute("UPDATE oa_leads SET status = 'Draft queued' WHERE id = ?", (lead_id,))
+        draft_id = cur.lastrowid
+    return {
+        "id": draft_id,
+        "lead_id": lead_id,
+        "subject": subject,
+        "body": body,
+        "recipient": lead.get("contact_email") or "",
+        "cv": cv_type,
+        "status": "Pending review",
+    }

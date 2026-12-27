@@ -1,0 +1,165 @@
+"""End-to-end API tests for Cognivelle Command Center unified backend."""
+
+from __future__ import annotations
+
+import os
+import sqlite3
+import tempfile
+import unittest
+from pathlib import Path
+
+from fastapi.testclient import TestClient
+
+
+class UnifiedBackendTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.db_path = Path(self._tmp.name) / "test_unified.sqlite3"
+        os.environ["COGNIVELLE_DB_PATH"] = str(self.db_path)
+
+        from backend.src.app import app
+        from backend.src.db import init_unified_db
+
+        init_unified_db(self.db_path)
+        self.client = TestClient(app)
+
+    def tearDown(self) -> None:
+        os.environ.pop("COGNIVELLE_DB_PATH", None)
+        self._tmp.cleanup()
+
+    def test_health_and_overview(self) -> None:
+        r = self.client.get("/api/health")
+        self.assertEqual(r.status_code, 200)
+        self.assertTrue(r.json()["ok"])
+
+        ov = self.client.get("/api/overview")
+        self.assertEqual(ov.status_code, 200)
+        data = ov.json()
+        self.assertEqual(data["workspace_mode"], "solo")
+        self.assertIn("kpis", data)
+
+    def test_solo_and_team_mode_round_robin(self) -> None:
+        # Start in solo mode
+        s = self.client.get("/api/settings").json()
+        self.assertEqual(s["workspace_mode"], "solo")
+
+        # Switch to team mode
+        r = self.client.patch("/api/settings", json={"workspace_mode": "team"})
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(r.json()["workspace_mode"], "team")
+
+        # Add two team members
+        m1 = self.client.post("/api/team", json={"name": "Alice", "contact_number": "+10001", "role": "sales"}).json()
+        m2 = self.client.post("/api/team", json={"name": "Bob", "contact_number": "+10002", "role": "sales"}).json()
+
+        # Creating businesses auto-assigns round-robin
+        b1 = self.client.post("/api/crm/businesses", json={"name": "Acme Alpha", "location": "Remote"}).json()
+        b2 = self.client.post("/api/crm/businesses", json={"name": "Beta Labs", "location": "London"}).json()
+        self.assertEqual(b1["assigned_member_id"], m1["id"])
+        self.assertEqual(b2["assigned_member_id"], m2["id"])
+
+        # Switch back to solo mode cleanly
+        r2 = self.client.patch("/api/settings", json={"workspace_mode": "solo"})
+        self.assertEqual(r2.json()["workspace_mode"], "solo")
+
+    def test_jobs_manual_screen_and_draft_queue(self) -> None:
+        created = self.client.post(
+            "/api/jobs",
+            json={
+                "company": "NeuralFlow",
+                "role": "Junior AI Engineer",
+                "contact_email": "jobs@neuralflow.example",
+                "location": "Remote worldwide",
+                "notes": "Python, PyTorch, LangGraph, RAG systems",
+            },
+        )
+        self.assertEqual(created.status_code, 200)
+        job = created.json()
+        self.assertEqual(job["cv"], "ai_ml")
+        self.assertGreaterEqual(job["fit"], 58)
+        self.assertEqual(job["status"], "Qualified")
+
+        draft = self.client.post(f"/api/jobs/{job['id']}/draft", json={}).json()
+        self.assertEqual(draft["status"], "Pending review")
+        self.assertIn("NeuralFlow", draft["subject"])
+
+        queue = self.client.get("/api/outreach/queue").json()
+        self.assertEqual(len(queue["job_emails"]), 1)
+
+        approved = self.client.patch(
+            f"/api/outreach/job-emails/{draft['id']}",
+            json={"status": "Sent"},
+        ).json()
+        self.assertEqual(approved["status"], "Sent")
+        self.assertIsNotNone(approved["sent_at"])
+
+    def test_social_import_and_route_both_tracks(self) -> None:
+        p1 = self.client.post(
+            "/api/social/import",
+            json={
+                "platform": "facebook",
+                "community": "SaaS Founders Group",
+                "title": "Need a developer to build a React + FastAPI MVP",
+                "body": "Looking to hire ASAP, paid project $3000 budget.",
+                "author": "Founder Joe",
+            },
+        ).json()
+        self.assertEqual(p1["intent_label"], "high_intent")
+
+        routed_client = self.client.post(f"/api/social/posts/{p1['id']}/route", json={"target": "client"}).json()
+        self.assertEqual(routed_client["routed_to"], "client")
+        self.assertEqual(routed_client["business"]["source"], "facebook")
+
+        p2 = self.client.post(
+            "/api/social/import",
+            json={
+                "platform": "reddit",
+                "community": "r/remotejs",
+                "title": "[Hiring] Full stack TypeScript engineer (remote)",
+                "body": "Remote worldwide role using React and Node.",
+                "author": "recruiter_1",
+            },
+        ).json()
+        routed_job = self.client.post(f"/api/social/posts/{p2['id']}/route", json={"target": "job"}).json()
+        self.assertEqual(routed_job["routed_to"], "job")
+        self.assertEqual(routed_job["job"]["source"], "reddit")
+
+    def test_suppression_and_legacy_import(self) -> None:
+        # Suppression CRUD
+        self.client.post("/api/outreach/suppression", json={"value": "spam.example", "reason": "Opt out"})
+        q = self.client.get("/api/outreach/queue").json()
+        self.assertEqual(len(q["suppression"]), 1)
+        self.client.delete("/api/outreach/suppression/spam.example")
+        q2 = self.client.get("/api/outreach/queue").json()
+        self.assertEqual(len(q2["suppression"]), 0)
+
+        # Synthetic legacy outreach.db import
+        legacy_db = Path(self._tmp.name) / "legacy.db"
+        conn = sqlite3.connect(legacy_db)
+        conn.executescript(
+            """
+            CREATE TABLE leads (id TEXT PRIMARY KEY, domain TEXT, company TEXT, role TEXT, source TEXT, hash TEXT, status TEXT, fit INTEGER, cv TEXT, created_at TEXT);
+            CREATE TABLE job_observations (source TEXT, external_id TEXT, lead_id TEXT, canonical_link TEXT, signature TEXT, payload_json TEXT, first_seen INTEGER, last_seen INTEGER, expires_at INTEGER);
+            CREATE TABLE lead_assessments (lead_id TEXT PRIMARY KEY, score_reason TEXT, cv_reason TEXT, company_text TEXT, is_remote INTEGER, assessed_at TEXT);
+            INSERT INTO leads VALUES ('l1', 'example.com', 'LegacyCo', 'ML Engineer', 'remoteok', 'h1', 'Qualified', 80, 'ai_ml', '2026-01-01');
+            INSERT INTO leads VALUES ('s1', 'startup.io', 'FreshStart', 'Launch', 'show_hn', 'h2', 'New', NULL, NULL, '2026-01-02');
+            """
+        )
+        conn.commit()
+        conn.close()
+
+        prev = self.client.get(f"/api/import/legacy/preview?path={legacy_db}").json()
+        self.assertTrue(prev["exists"])
+        self.assertEqual(prev["counts"]["leads"], 2)
+
+        imp = self.client.post("/api/import/legacy", json={"path": str(legacy_db)}).json()
+        self.assertEqual(imp["imported"]["leads"], 2)
+        self.assertEqual(imp["imported"]["startups_triaged"], 1)
+
+        startups = self.client.get("/api/startups").json()
+        self.assertEqual(len(startups["items"]), 1)
+        self.assertEqual(startups["items"][0]["company"], "FreshStart")
+
+
+if __name__ == "__main__":
+    unittest.main()

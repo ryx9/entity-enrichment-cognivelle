@@ -1,0 +1,360 @@
+"""Live Reddit & Facebook search + unified social ingestion.
+
+- Reddit: uses public RSS/JSON feeds (conservative single-request fetch with
+  clean User-Agent, keyword scoring, and zero login required).
+- Facebook: routes queries through configured search router (EXA/FIRECRAWL/TAVILY)
+  if available, AND supports instant batch paste/import of Facebook group posts.
+- Routes any selected post directly into Client CRM (``businesses``) or
+  Remote Jobs (``oa_leads``) in one click.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import html
+import json
+import re
+import sys
+import uuid
+from typing import Any
+
+import feedparser
+import httpx
+from bs4 import BeautifulSoup
+
+from .crm import create_business
+from .db import MCP_DIR, get_conn, now_iso
+from .jobs import create_manual_job_lead
+from .settings import get_workspace_settings
+
+_USER_AGENT = "CognivelleCommandCenter/1.0 (personal lead & job research)"
+
+
+def _clean_html(raw: str) -> str:
+    if not raw:
+        return ""
+    soup = BeautifulSoup(raw, "html.parser")
+    text = soup.get_text(" ", strip=True)
+    return re.sub(r"\s+", " ", html.unescape(text)).strip()[:2000]
+
+
+def _score_social_intent(text: str, keywords: list[str]) -> tuple[int, str, list[str]]:
+    lower = text.lower()
+    matched = [kw for kw in keywords if kw.lower() in lower]
+    score = 20 + len(matched) * 14
+    if any(p in lower for p in ("[hiring]", "hiring", "looking to hire", "paid", "budget", "$", "usd", "/hr")):
+        score += 22
+    if any(p in lower for p in ("need a developer", "looking for a dev", "build a website", "need automation", "freelance")):
+        score += 18
+    if any(p in lower for p in ("[for hire]", "i am available", "seeking work", "hire me")):
+        score -= 35
+    score = max(0, min(100, score))
+    if score >= 65:
+        label = "high_intent"
+    elif score >= 40:
+        label = "potential"
+    else:
+        label = "low"
+    return score, label, matched[:8]
+
+
+def search_reddit_live(
+    subreddits: list[str] | None = None,
+    keywords: list[str] | None = None,
+    query: str = "",
+    sort: str = "new",
+    limit: int = 25,
+    save: bool = True,
+) -> dict[str, Any]:
+    settings = get_workspace_settings()
+    subs = [s.strip().lstrip("r/") for s in (subreddits or settings.get("reddit_subreddits", ["forhire", "remotejs"])) if s.strip()][:10]
+    kws = [k.strip() for k in (keywords or settings.get("reddit_keywords", ["hiring", "developer"])) if k.strip()]
+    if not subs:
+        return {"items": [], "error": "Provide at least one subreddit"}
+
+    joined = "+".join(subs)
+    if query.strip():
+        url = f"https://www.reddit.com/r/{joined}/search.rss"
+        params = {"q": query.strip(), "restrict_sr": "on", "sort": sort, "t": "week"}
+    else:
+        url = f"https://www.reddit.com/r/{joined}/{sort}/.rss"
+        params = {}
+
+    items: list[dict[str, Any]] = []
+    error: str | None = None
+    try:
+        with httpx.Client(headers={"User-Agent": _USER_AGENT}, timeout=12.0, follow_redirects=True) as client:
+            resp = client.get(url, params=params)
+            if resp.status_code == 429:
+                return {"items": [], "error": "Reddit rate limit reached (429). Wait a moment and retry."}
+            resp.raise_for_status()
+            feed = feedparser.parse(resp.content)
+            for entry in feed.entries[:limit]:
+                title = _clean_html(getattr(entry, "title", ""))
+                body = _clean_html(getattr(entry, "summary", "") or getattr(entry, "description", ""))
+                link = str(getattr(entry, "link", "") or "")
+                author = str(getattr(entry, "author", "") or "").replace("/u/", "")
+                sub_match = re.search(r"/r/([^/]+)/", link, re.I)
+                community = f"r/{sub_match.group(1)}" if sub_match else f"r/{subs[0]}"
+                score, label, matched = _score_social_intent(f"{title} {body}", kws)
+                post_id = "rd_" + hashlib.sha256((link or title).encode("utf-8")).hexdigest()[:16]
+                published_at = str(getattr(entry, "published", "") or now_iso())
+                item = {
+                    "id": post_id,
+                    "platform": "reddit",
+                    "community": community,
+                    "title": title,
+                    "body": body,
+                    "author": author,
+                    "url": link,
+                    "matched_keywords": matched,
+                    "intent_score": score,
+                    "intent_label": label,
+                    "status": "new",
+                    "published_at": published_at,
+                }
+                items.append(item)
+    except Exception as exc:
+        error = f"Reddit fetch error: {exc}"
+
+    if save and items:
+        with get_conn() as conn:
+            for item in items:
+                conn.execute(
+                    """INSERT OR IGNORE INTO social_posts
+                       (id, platform, community, title, body, author, url, matched_keywords,
+                        intent_score, intent_label, status, published_at, created_at)
+                       VALUES (?, 'reddit', ?, ?, ?, ?, ?, ?, ?, ?, 'new', ?, ?)""",
+                    (
+                        item["id"],
+                        item["community"],
+                        item["title"],
+                        item["body"],
+                        item["author"],
+                        item["url"],
+                        json.dumps(item["matched_keywords"]),
+                        item["intent_score"],
+                        item["intent_label"],
+                        item["published_at"],
+                        now_iso(),
+                    ),
+                )
+    items.sort(key=lambda x: x["intent_score"], reverse=True)
+    return {"items": items, "count": len(items), "subreddits": subs, "error": error}
+
+
+def search_facebook_live(
+    query: str,
+    keywords: list[str] | None = None,
+    max_results: int = 10,
+    save: bool = True,
+) -> dict[str, Any]:
+    """Search public Facebook posts/groups via the configured MCP search router."""
+    settings = get_workspace_settings()
+    kws = keywords or settings.get("reddit_keywords", ["hiring", "developer", "website"])
+    fb_query = query.strip()
+    if "facebook.com" not in fb_query.lower():
+        fb_query = f"site:facebook.com/groups {fb_query}"
+
+    mcp_src = str(MCP_DIR / "src")
+    if mcp_src not in sys.path:
+        sys.path.insert(0, mcp_src)
+
+    try:
+        import asyncio
+        from enrichment_mcp.crawlers.google import search_google
+
+        raw_results = asyncio.run(search_google(fb_query, num_results=max_results))
+    except Exception as exc:
+        return {
+            "items": [],
+            "error": (
+                f"Live Facebook web search needs a search API key in mcp/.env "
+                f"(EXA_API_KEY, FIRECRAWL_API_KEY, or TAVILY_API_KEY). You can also "
+                f"paste Facebook group posts below to analyze & ingest immediately. ({exc})"
+            ),
+        }
+
+    items: list[dict[str, Any]] = []
+    for r in raw_results or []:
+        title = str(r.get("title") or "Facebook Post").strip()
+        url = str(r.get("url") or r.get("link") or "").strip()
+        body = str(r.get("snippet") or r.get("content") or title).strip()[:2000]
+        score, label, matched = _score_social_intent(f"{title} {body}", kws)
+        post_id = "fb_" + hashlib.sha256((url or title).encode("utf-8")).hexdigest()[:16]
+        items.append(
+            {
+                "id": post_id,
+                "platform": "facebook",
+                "community": "Facebook Search",
+                "title": title,
+                "body": body,
+                "author": str(r.get("author") or ""),
+                "url": url,
+                "matched_keywords": matched,
+                "intent_score": score,
+                "intent_label": label,
+                "status": "new",
+                "published_at": now_iso(),
+            }
+        )
+
+    if save and items:
+        with get_conn() as conn:
+            for item in items:
+                conn.execute(
+                    """INSERT OR IGNORE INTO social_posts
+                       (id, platform, community, title, body, author, url, matched_keywords,
+                        intent_score, intent_label, status, published_at, created_at)
+                       VALUES (?, 'facebook', ?, ?, ?, ?, ?, ?, ?, ?, 'new', ?, ?)""",
+                    (
+                        item["id"],
+                        item["community"],
+                        item["title"],
+                        item["body"],
+                        item["author"],
+                        item["url"],
+                        json.dumps(item["matched_keywords"]),
+                        item["intent_score"],
+                        item["intent_label"],
+                        item["published_at"],
+                        now_iso(),
+                    ),
+                )
+    items.sort(key=lambda x: x["intent_score"], reverse=True)
+    return {"items": items, "count": len(items), "query": fb_query, "error": None}
+
+
+def import_social_post(payload: dict[str, Any]) -> dict[str, Any]:
+    platform = str(payload.get("platform") or "facebook").lower()
+    if platform not in ("reddit", "facebook"):
+        raise ValueError("platform must be 'reddit' or 'facebook'")
+    title = str(payload.get("title") or "").strip() or f"{platform.title()} post"
+    body = str(payload.get("body") or "").strip()
+    if not body and not title:
+        raise ValueError("title or body is required")
+    community = str(payload.get("community") or "").strip()
+    author = str(payload.get("author") or "").strip()
+    url = str(payload.get("url") or "").strip()
+    settings = get_workspace_settings()
+    score, label, matched = _score_social_intent(
+        f"{title} {body}", settings.get("reddit_keywords", [])
+    )
+    post_id = f"{'rd' if platform == 'reddit' else 'fb'}_{uuid.uuid4().hex[:14]}"
+    with get_conn() as conn:
+        conn.execute(
+            """INSERT INTO social_posts
+               (id, platform, community, title, body, author, url, matched_keywords,
+                intent_score, intent_label, status, published_at, created_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'new', ?, ?)""",
+            (
+                post_id,
+                platform,
+                community,
+                title,
+                body,
+                author,
+                url,
+                json.dumps(matched),
+                score,
+                label,
+                now_iso(),
+                now_iso(),
+            ),
+        )
+    return {
+        "id": post_id,
+        "platform": platform,
+        "community": community,
+        "title": title,
+        "body": body,
+        "author": author,
+        "url": url,
+        "matched_keywords": matched,
+        "intent_score": score,
+        "intent_label": label,
+        "status": "new",
+    }
+
+
+def list_social_posts(platform: str = "", status: str = "", search: str = "", limit: int = 100) -> list[dict[str, Any]]:
+    clauses: list[str] = []
+    params: list[Any] = []
+    if platform:
+        clauses.append("platform = ?")
+        params.append(platform)
+    if status:
+        clauses.append("status = ?")
+        params.append(status)
+    if search:
+        like = f"%{search}%"
+        clauses.append("(title LIKE ? OR body LIKE ? OR community LIKE ?)")
+        params.extend([like, like, like])
+    where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+    with get_conn() as conn:
+        rows = conn.execute(
+            f"SELECT * FROM social_posts {where} ORDER BY intent_score DESC, created_at DESC LIMIT ?",
+            [*params, limit],
+        ).fetchall()
+    out = []
+    for r in rows:
+        item = dict(r)
+        try:
+            item["matched_keywords"] = json.loads(item["matched_keywords"])
+        except json.JSONDecodeError:
+            item["matched_keywords"] = []
+        out.append(item)
+    return out
+
+
+def route_social_post(post_id: str, target: str) -> dict[str, Any]:
+    """Send a social post straight into Client CRM or Remote Jobs."""
+    with get_conn() as conn:
+        row = conn.execute("SELECT * FROM social_posts WHERE id = ?", (post_id,)).fetchone()
+    if not row:
+        raise KeyError("Social post not found")
+    post = dict(row)
+
+    if target == "client":
+        biz = create_business(
+            {
+                "name": post["title"][:120],
+                "source": post["platform"],
+                "source_url": post["url"],
+                "notes": f"Community: {post['community']}\nAuthor: {post['author']}\n\n{post['body']}",
+                "opportunity_score": post["intent_score"],
+                "lead_score": post["intent_score"],
+                "outreach_status": "New",
+            }
+        )
+        with get_conn() as conn:
+            conn.execute(
+                "UPDATE social_posts SET status = 'routed', routed_to = 'client' WHERE id = ?",
+                (post_id,),
+            )
+        return {"routed_to": "client", "business": biz}
+    if target == "job":
+        job = create_manual_job_lead(
+            {
+                "company": post["community"] or post["author"] or f"{post['platform'].title()} Poster",
+                "role": post["title"][:140],
+                "source": post["platform"],
+                "source_link": post["url"],
+                "location": "Remote",
+                "notes": post["body"],
+            }
+        )
+        with get_conn() as conn:
+            conn.execute(
+                "UPDATE social_posts SET status = 'routed', routed_to = 'job' WHERE id = ?",
+                (post_id,),
+            )
+        return {"routed_to": "job", "job": job}
+    if target == "dismiss":
+        with get_conn() as conn:
+            conn.execute(
+                "UPDATE social_posts SET status = 'dismissed', routed_to = 'dismiss' WHERE id = ?",
+                (post_id,),
+            )
+        return {"routed_to": "dismiss"}
+    raise ValueError("target must be 'client', 'job', or 'dismiss'")
