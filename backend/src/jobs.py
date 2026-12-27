@@ -503,16 +503,23 @@ def screen_pending_jobs(limit: int = 40) -> dict[str, Any]:
                 r["source"] or "",
                 settings,
             )
-            cls = classify_apply_channel(
-                r["role"] or "",
-                r["company"] or "",
-                raw_text,
-                r["source"] or "",
-                use_ai=True,
-            )
-            if fit >= threshold and is_remote:
+            passed = fit >= threshold and bool(is_remote)
+            if passed:
+                cls = classify_apply_channel(
+                    r["role"] or "",
+                    r["company"] or "",
+                    raw_text,
+                    r["source"] or "",
+                    use_ai=True,
+                )
                 status = "Qualified" if r["contact_email"] else "No contact email"
             else:
+                cls = {
+                    "apply_channel": "",
+                    "engagement_type": "",
+                    "channel_reason": "Skipped by strict entry-level AI/ML & dev filter",
+                    "classified_by": "heuristic",
+                }
                 status = "Skipped"
             conn.execute(
                 """UPDATE oa_leads
