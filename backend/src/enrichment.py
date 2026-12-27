@@ -297,13 +297,18 @@ def score_all_unscored() -> dict[str, Any]:
 
 
 def launch_maps_scrape(query: str, city: str = "", max_results: int = 20) -> dict[str, Any]:
-    q = f"{query.strip()} {city.strip()}".strip()
-    if not q:
+    q = query.strip()
+    c = city.strip()
+    if not q and not c:
         raise ValueError("query is required")
     if _sm is None:
         return {"started": False, "error": "Scrapers manager is unavailable in this environment."}
     try:
-        res = _sm.launch_pymapscraper_subprocess(q, max_results=max_results)
-        return {"started": True, "query": q, "result": res}
+        res = _sm.launch_pymapscraper_subprocess(q, city=c, max_places=max_results)
+        if res.get("status") == "already_running":
+            return {"started": False, "query": f"{q} {c}".strip(), "error": res.get("error", "Maps scraper already running")}
+        if res.get("error"):
+            return {"started": False, "query": f"{q} {c}".strip(), "error": str(res["error"])}
+        return {"started": True, "query": f"{q} {c}".strip(), "result": res}
     except Exception as exc:
-        return {"started": False, "query": q, "error": str(exc)}
+        return {"started": False, "query": f"{q} {c}".strip(), "error": str(exc)}
