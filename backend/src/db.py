@@ -331,8 +331,11 @@ _BUSINESS_EXTRA_COLUMNS = {
 }
 
 
+_INITIALIZED_PATHS: set[str] = set()
+
+
 def init_unified_db(path: Path | None = None) -> Path:
-    db_file = path or get_db_path()
+    db_file = (path or get_db_path()).resolve()
     db_file.parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(db_file)
     try:
@@ -349,13 +352,14 @@ def init_unified_db(path: Path | None = None) -> Path:
         conn.commit()
     finally:
         conn.close()
+    _INITIALIZED_PATHS.add(str(db_file))
     return db_file
 
 
 @contextmanager
 def get_conn(path: Path | None = None) -> Iterator[sqlite3.Connection]:
-    db_file = path or get_db_path()
-    if not db_file.exists():
+    db_file = (path or get_db_path()).resolve()
+    if not db_file.exists() or str(db_file) not in _INITIALIZED_PATHS:
         init_unified_db(db_file)
     conn = sqlite3.connect(db_file, timeout=10.0)
     conn.row_factory = sqlite3.Row
