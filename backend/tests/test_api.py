@@ -441,6 +441,25 @@ class UnifiedBackendTests(unittest.TestCase):
         self.assertEqual(items[0]["intent_label"], "high_intent")
         self.assertIn("https://www.reddit.com/r/Entrepreneur/comments/abc123/", items[0]["url"])
 
+    def test_agent_reach_rdt_cli_parsing(self) -> None:
+        from unittest.mock import MagicMock, patch
+        from backend.src import social_search
+
+        fake_proc = MagicMock()
+        fake_proc.returncode = 0
+        fake_proc.stdout = (
+            '[{"id":"rdt1","title":"[Hiring] Remote AI Engineer","body":"Paid project $3000",'
+            '"author":"alice","subreddit":"forhire","permalink":"/r/forhire/comments/rdt1/ai/"}]'
+        )
+        with patch("shutil.which", return_value="/usr/local/bin/rdt"):
+            with patch("subprocess.run", return_value=fake_proc):
+                items = social_search._search_reddit_via_rdt_cli(["forhire"], ["hiring", "ai"], "", 5)
+
+        self.assertEqual(len(items), 1)
+        self.assertEqual(items[0]["community"], "r/forhire")
+        self.assertEqual(items[0]["author"], "alice")
+        self.assertEqual(items[0]["intent_label"], "high_intent")
+
 
 if __name__ == "__main__":
     unittest.main()

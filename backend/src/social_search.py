@@ -14,6 +14,8 @@ import hashlib
 import html
 import json
 import re
+import shutil
+import subprocess
 import sys
 import time
 import uuid
@@ -436,6 +438,97 @@ def _search_reddit_via_router(subs: list[str], kws: list[str], query: str, limit
     return items
 
 
+def _search_reddit_via_rdt_cli(
+    subs: list[str],
+    kws: list[str],
+    query: str,
+    limit: int,
+) -> list[dict[str, Any]]:
+    """Fetch Reddit posts via Agent-Reach's rdt-cli backend (no Reddit OAuth app required)."""
+    rdt_bin = shutil.which("rdt")
+    if not rdt_bin:
+        raise RuntimeError("rdt CLI (Agent-Reach Reddit backend) is not installed on PATH.")
+
+    raw_posts: list[dict[str, Any]] = []
+    per_sub = max(3, min(limit, 15))
+    if query.strip():
+        cmd = [rdt_bin, "search", query.strip(), "--json", "--limit", str(per_sub)]
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=20, check=False)
+        if proc.returncode == 0 and proc.stdout.strip():
+            raw_posts.extend(_parse_rdt_json(proc.stdout))
+    else:
+        for sub in subs[:4]:
+            cmd = [rdt_bin, "sub", sub, "--json", "--limit", str(per_sub)]
+            proc = subprocess.run(cmd, capture_output=True, text=True, timeout=20, check=False)
+            if proc.returncode == 0 and proc.stdout.strip():
+                raw_posts.extend(_parse_rdt_json(proc.stdout, default_sub=sub))
+
+    items: list[dict[str, Any]] = []
+    for data in raw_posts[:limit]:
+        title = str(data.get("title") or "").strip()
+        if not title:
+            continue
+        body = str(data.get("selftext") or data.get("body") or data.get("text") or "").strip()[:2000]
+        permalink = str(data.get("permalink") or "")
+        link = (
+            f"https://www.reddit.com{permalink}"
+            if permalink.startswith("/")
+            else str(data.get("url") or "")
+        )
+        author = str(data.get("author") or "")
+        sub_val = str(data.get("subreddit") or data.get("subreddit_name_prefixed") or subs[0])
+        community = sub_val if sub_val.startswith("r/") else f"r/{sub_val}"
+        score, label, matched = _score_social_intent(f"{title} {body}", kws)
+        post_id = "rd_" + hashlib.sha256(str(data.get("id") or link or title).encode("utf-8")).hexdigest()[:16]
+        created = data.get("created_utc")
+        published_at = (
+            datetime.fromtimestamp(float(created), tz=UTC).isoformat()
+            if isinstance(created, (int, float))
+            else str(data.get("published_at") or now_iso())
+        )
+        items.append(
+            {
+                "id": post_id,
+                "platform": "reddit",
+                "community": community,
+                "title": title,
+                "body": body,
+                "author": author,
+                "url": link,
+                "matched_keywords": matched,
+                "intent_score": score,
+                "intent_label": label,
+                "status": "new",
+                "published_at": published_at,
+            }
+        )
+    return items
+
+
+def _parse_rdt_json(stdout: str, default_sub: str = "") -> list[dict[str, Any]]:
+    try:
+        parsed = json.loads(stdout)
+    except json.JSONDecodeError:
+        return []
+    if isinstance(parsed, list):
+        rows = [r for r in parsed if isinstance(r, dict)]
+    elif isinstance(parsed, dict):
+        if isinstance(parsed.get("posts"), list):
+            rows = parsed["posts"]
+        elif isinstance(parsed.get("results"), list):
+            rows = parsed["results"]
+        elif isinstance((parsed.get("data") or {}).get("children"), list):
+            rows = [c.get("data") for c in parsed["data"]["children"] if isinstance(c, dict) and isinstance(c.get("data"), dict)]
+        else:
+            rows = []
+    else:
+        rows = []
+    if default_sub:
+        for r in rows:
+            r.setdefault("subreddit", default_sub)
+    return rows
+
+
 def search_reddit_live(
     subreddits: list[str] | None = None,
     keywords: list[str] | None = None,
@@ -472,15 +565,25 @@ def search_reddit_live(
 
     items: list[dict[str, Any]] = []
     error: str | None = None
-    via = "oauth"
+    via = "agent_reach_rdt"
 
-    # 1. Primary: Official Reddit OAuth API (https://oauth.reddit.com/r/...)
+    # 1. Primary: Agent-Reach / rdt-cli (zero Reddit OAuth app required when installed)
+    if shutil.which("rdt"):
+        try:
+            items = _search_reddit_via_rdt_cli(subs, kws, query, limit)
+            if items:
+                via = "agent_reach_rdt"
+        except Exception as exc:
+            error = f"Agent-Reach (rdt) error: {exc}"
+
+    # 2. Secondary: Official Reddit OAuth API (https://oauth.reddit.com/r/...)
     from .delivery import _env_lookup
     has_oauth = bool(_env_lookup("REDDIT_CLIENT_ID") and _env_lookup("REDDIT_CLIENT_SECRET"))
-    if has_oauth:
+    if not items and has_oauth:
         try:
             items = _search_reddit_oauth(subs, kws, query, sort, limit)
             via = "oauth"
+            error = None
         except Exception as exc:
             error = f"Reddit OAuth error: {exc}"
 
