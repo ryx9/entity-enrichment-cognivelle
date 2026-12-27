@@ -405,6 +405,42 @@ class UnifiedBackendTests(unittest.TestCase):
         self.assertGreaterEqual(wiped["cleared"]["oa_leads"], 1)
         self.assertEqual(self.client.get("/api/jobs").json()["total"], 0)
 
+    def test_reddit_oauth_parsing(self) -> None:
+        from unittest.mock import MagicMock, patch
+        from backend.src import social_search
+
+        fake_listing = {
+            "data": {
+                "children": [
+                    {
+                        "data": {
+                            "id": "abc123",
+                            "title": "[Hiring] Need a React & FastAPI developer",
+                            "selftext": "Paid remote contract, budget $2000.",
+                            "author": "founder_bob",
+                            "subreddit_name_prefixed": "r/Entrepreneur",
+                            "permalink": "/r/Entrepreneur/comments/abc123/hiring_dev/",
+                            "created_utc": 1735200000,
+                        }
+                    }
+                ]
+            }
+        }
+        mock_resp = MagicMock()
+        mock_resp.status_code = 200
+        mock_resp.json.return_value = fake_listing
+        mock_resp.raise_for_status.return_value = None
+
+        with patch.object(social_search, "_get_reddit_oauth_token", return_value=("fake_tok", "test-ua")):
+            with patch("httpx.Client.get", return_value=mock_resp):
+                items = social_search._search_reddit_oauth(["Entrepreneur"], ["hiring", "react", "fastapi"], "", "new", 5)
+
+        self.assertEqual(len(items), 1)
+        self.assertEqual(items[0]["community"], "r/Entrepreneur")
+        self.assertEqual(items[0]["author"], "founder_bob")
+        self.assertEqual(items[0]["intent_label"], "high_intent")
+        self.assertIn("https://www.reddit.com/r/Entrepreneur/comments/abc123/", items[0]["url"])
+
 
 if __name__ == "__main__":
     unittest.main()

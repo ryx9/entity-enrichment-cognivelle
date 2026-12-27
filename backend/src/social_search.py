@@ -15,7 +15,9 @@ import html
 import json
 import re
 import sys
+import time
 import uuid
+from datetime import UTC, datetime
 from typing import Any
 
 import feedparser
@@ -28,6 +30,131 @@ from .jobs import create_manual_job_lead
 from .settings import get_workspace_settings
 
 _USER_AGENT = "CognivelleCommandCenter/1.0 (personal lead & job research)"
+_OAUTH_TOKEN_CACHE: dict[str, Any] = {"token": None, "expires_at": 0.0}
+
+
+def _get_reddit_oauth_token() -> tuple[str, str]:
+    """Obtain and cache a Bearer token for https://oauth.reddit.com.
+
+    Supports both client_credentials (app-only: REDDIT_CLIENT_ID +
+    REDDIT_CLIENT_SECRET) and script/password grant (+ REDDIT_USERNAME +
+    REDDIT_PASSWORD).
+    """
+    from .delivery import _env_lookup
+
+    client_id = _env_lookup("REDDIT_CLIENT_ID")
+    client_secret = _env_lookup("REDDIT_CLIENT_SECRET")
+    username = _env_lookup("REDDIT_USERNAME")
+    password = _env_lookup("REDDIT_PASSWORD")
+    user_agent = _env_lookup("REDDIT_USER_AGENT") or (
+        f"linux:cognivelle-command-center:v1.0 (by /u/{username})"
+        if username
+        else "linux:cognivelle-command-center:v1.0"
+    )
+    if not client_id or not client_secret:
+        raise RuntimeError("REDDIT_CLIENT_ID and REDDIT_CLIENT_SECRET are not configured.")
+
+    now = time.time()
+    if _OAUTH_TOKEN_CACHE["token"] and now < _OAUTH_TOKEN_CACHE["expires_at"] - 60:
+        return str(_OAUTH_TOKEN_CACHE["token"]), user_agent
+
+    if username and password:
+        data = {"grant_type": "password", "username": username, "password": password}
+    else:
+        data = {"grant_type": "client_credentials"}
+
+    with httpx.Client(timeout=12.0, headers={"User-Agent": user_agent}) as client:
+        resp = client.post(
+            "https://www.reddit.com/api/v1/access_token",
+            auth=(client_id, client_secret),
+            data=data,
+        )
+        resp.raise_for_status()
+        payload = resp.json()
+
+    token = payload.get("access_token")
+    if not token:
+        raise RuntimeError(f"Reddit OAuth token response missing access_token: {payload}")
+    expires_in = int(payload.get("expires_in") or 3600)
+    _OAUTH_TOKEN_CACHE["token"] = token
+    _OAUTH_TOKEN_CACHE["expires_at"] = now + expires_in
+    return str(token), user_agent
+
+
+def _search_reddit_oauth(
+    subs: list[str],
+    kws: list[str],
+    query: str,
+    sort: str,
+    limit: int,
+) -> list[dict[str, Any]]:
+    """Fetch Reddit posts directly from https://oauth.reddit.com/r/<subs>/..."""
+    token, user_agent = _get_reddit_oauth_token()
+    joined = "+".join(subs)
+    safe_sort = sort if sort in ("new", "hot", "top", "rising", "relevance") else "new"
+    headers = {"Authorization": f"bearer {token}", "User-Agent": user_agent}
+
+    if query.strip():
+        url = f"https://oauth.reddit.com/r/{joined}/search"
+        params: dict[str, Any] = {
+            "q": query.strip(),
+            "restrict_sr": "on",
+            "sort": safe_sort,
+            "t": "week",
+            "limit": min(limit, 50),
+            "raw_json": 1,
+        }
+    else:
+        endpoint_sort = safe_sort if safe_sort in ("new", "hot", "top", "rising") else "new"
+        url = f"https://oauth.reddit.com/r/{joined}/{endpoint_sort}"
+        params = {"limit": min(limit, 50), "raw_json": 1}
+
+    with httpx.Client(headers=headers, timeout=12.0, follow_redirects=True) as client:
+        resp = client.get(url, params=params)
+        if resp.status_code == 401:
+            _OAUTH_TOKEN_CACHE["token"] = None
+            _OAUTH_TOKEN_CACHE["expires_at"] = 0.0
+        if resp.status_code == 429:
+            raise RuntimeError("Reddit OAuth rate limit reached (429). Wait and retry.")
+        resp.raise_for_status()
+        children = ((resp.json() or {}).get("data") or {}).get("children") or []
+
+    items: list[dict[str, Any]] = []
+    for child in children[:limit]:
+        data = child.get("data") if isinstance(child, dict) else None
+        if not isinstance(data, dict):
+            continue
+        title = str(data.get("title") or "").strip()
+        body = str(data.get("selftext") or "").strip()[:2000]
+        permalink = str(data.get("permalink") or "")
+        link = f"https://www.reddit.com{permalink}" if permalink.startswith("/") else str(data.get("url") or "")
+        author = str(data.get("author") or "")
+        community = str(data.get("subreddit_name_prefixed") or f"r/{data.get('subreddit') or subs[0]}")
+        created_utc = data.get("created_utc")
+        published_at = (
+            datetime.fromtimestamp(float(created_utc), tz=UTC).isoformat()
+            if created_utc
+            else now_iso()
+        )
+        score, label, matched = _score_social_intent(f"{title} {body}", kws)
+        post_id = "rd_" + hashlib.sha256((str(data.get("id") or link or title)).encode("utf-8")).hexdigest()[:16]
+        items.append(
+            {
+                "id": post_id,
+                "platform": "reddit",
+                "community": community,
+                "title": title,
+                "body": body,
+                "author": author,
+                "url": link,
+                "matched_keywords": matched,
+                "intent_score": score,
+                "intent_label": label,
+                "status": "new",
+                "published_at": published_at,
+            }
+        )
+    return items
 
 
 def _clean_html(raw: str) -> str:
@@ -345,46 +472,62 @@ def search_reddit_live(
 
     items: list[dict[str, Any]] = []
     error: str | None = None
-    via = "rss"
-    try:
-        with httpx.Client(headers={"User-Agent": _USER_AGENT}, timeout=12.0, follow_redirects=True) as client:
-            resp = client.get(url, params=params)
-            if resp.status_code in (429, 403, 404):
-                error = f"RSS returned {resp.status_code} from {base_url}"
-            else:
-                resp.raise_for_status()
-                feed = feedparser.parse(resp.content)
-                for entry in feed.entries[:limit]:
-                    title = _clean_html(getattr(entry, "title", ""))
-                    body = _clean_html(getattr(entry, "summary", "") or getattr(entry, "description", ""))
-                    link = str(getattr(entry, "link", "") or "")
-                    author = str(getattr(entry, "author", "") or "").replace("/u/", "")
-                    sub_match = re.search(r"/r/([^/]+)/", link, re.I)
-                    community = f"r/{sub_match.group(1)}" if sub_match else f"r/{subs[0]}"
-                    score, label, matched = _score_social_intent(f"{title} {body}", kws)
-                    post_id = "rd_" + hashlib.sha256((link or title).encode("utf-8")).hexdigest()[:16]
-                    published_at = str(getattr(entry, "published", "") or now_iso())
-                    items.append(
-                        {
-                            "id": post_id,
-                            "platform": "reddit",
-                            "community": community,
-                            "title": title,
-                            "body": body,
-                            "author": author,
-                            "url": link,
-                            "matched_keywords": matched,
-                            "intent_score": score,
-                            "intent_label": label,
-                            "status": "new",
-                            "published_at": published_at,
-                        }
-                    )
-    except Exception as exc:
-        error = f"Reddit RSS error: {exc}"
+    via = "oauth"
 
-    # Automatic fallback via EXA / FIRECRAWL / TAVILY search router when RSS is blocked
-    if not items and error and "reddit.com" in base_url:
+    # 1. Primary: Official Reddit OAuth API (https://oauth.reddit.com/r/...)
+    from .delivery import _env_lookup
+    has_oauth = bool(_env_lookup("REDDIT_CLIENT_ID") and _env_lookup("REDDIT_CLIENT_SECRET"))
+    if has_oauth:
+        try:
+            items = _search_reddit_oauth(subs, kws, query, sort, limit)
+            via = "oauth"
+        except Exception as exc:
+            error = f"Reddit OAuth error: {exc}"
+
+    # 2. Secondary: Self-hosted redditapis/reddit-rss (when REDDIT_RSS_BASE_URL is set)
+    if not items and _env_lookup("REDDIT_RSS_BASE_URL"):
+        try:
+            with httpx.Client(headers={"User-Agent": _USER_AGENT}, timeout=12.0, follow_redirects=True) as client:
+                resp = client.get(url, params=params)
+                if resp.status_code in (429, 403, 404):
+                    error = f"RSS returned {resp.status_code} from {base_url}"
+                else:
+                    resp.raise_for_status()
+                    feed = feedparser.parse(resp.content)
+                    for entry in feed.entries[:limit]:
+                        title = _clean_html(getattr(entry, "title", ""))
+                        body = _clean_html(getattr(entry, "summary", "") or getattr(entry, "description", ""))
+                        link = str(getattr(entry, "link", "") or "")
+                        author = str(getattr(entry, "author", "") or "").replace("/u/", "")
+                        sub_match = re.search(r"/r/([^/]+)/", link, re.I)
+                        community = f"r/{sub_match.group(1)}" if sub_match else f"r/{subs[0]}"
+                        score, label, matched = _score_social_intent(f"{title} {body}", kws)
+                        post_id = "rd_" + hashlib.sha256((link or title).encode("utf-8")).hexdigest()[:16]
+                        published_at = str(getattr(entry, "published", "") or now_iso())
+                        items.append(
+                            {
+                                "id": post_id,
+                                "platform": "reddit",
+                                "community": community,
+                                "title": title,
+                                "body": body,
+                                "author": author,
+                                "url": link,
+                                "matched_keywords": matched,
+                                "intent_score": score,
+                                "intent_label": label,
+                                "status": "new",
+                                "published_at": published_at,
+                            }
+                        )
+                    if items:
+                        via = "rss"
+                        error = None
+        except Exception as exc:
+            error = f"Reddit RSS error: {exc}"
+
+    # 3. Fallback: direct Exa / Tavily / Firecrawl REST search when OAuth keys aren't set yet
+    if not items:
         try:
             fallback_items = _search_reddit_via_router(subs, kws, query, limit)
             if fallback_items:
@@ -392,7 +535,8 @@ def search_reddit_live(
                 via = "search_router"
                 error = None
         except Exception as fb_exc:
-            error = f"{error}; search router fallback also failed ({str(fb_exc)[:120]}). Start redditapis/reddit-rss and set REDDIT_RSS_BASE_URL."
+            prefix = f"{error}; " if error else ""
+            error = f"{prefix}Set REDDIT_CLIENT_ID & REDDIT_CLIENT_SECRET in .env for oauth.reddit.com (fallback failed: {str(fb_exc)[:120]})."
 
     # Stage 2: run Groq classification on top filtered candidates (cap per fetch to protect rate limits)
     items.sort(key=lambda x: x["intent_score"], reverse=True)
