@@ -99,6 +99,12 @@ def get_dashboard_overview() -> dict[str, Any]:
         job_no_email = conn.execute(
             "SELECT COUNT(*) FROM oa_leads WHERE status = 'No contact email'"
         ).fetchone()[0]
+        jobs_personal = conn.execute(
+            "SELECT COUNT(*) FROM oa_leads WHERE apply_channel = 'personal' AND source NOT IN ('show_hn', 'yc_launches', 'funding_news', 'product_hunt')"
+        ).fetchone()[0]
+        jobs_cognivelle = conn.execute(
+            "SELECT COUNT(*) FROM oa_leads WHERE apply_channel = 'cognivelle' AND source NOT IN ('show_hn', 'yc_launches', 'funding_news', 'product_hunt')"
+        ).fetchone()[0]
         startup_total = conn.execute(
             "SELECT COUNT(*) FROM oa_leads WHERE source IN ('show_hn', 'yc_launches', 'funding_news', 'product_hunt')"
         ).fetchone()[0]
@@ -191,6 +197,8 @@ def get_dashboard_overview() -> dict[str, Any]:
             "jobs_total": job_total,
             "jobs_qualified": job_qualified,
             "jobs_no_email": job_no_email,
+            "jobs_personal": jobs_personal,
+            "jobs_cognivelle": jobs_cognivelle,
             "startups_total": startup_total,
             "social_posts": social_total,
             "social_high_intent": social_high,

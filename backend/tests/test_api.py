@@ -263,6 +263,44 @@ class UnifiedBackendTests(unittest.TestCase):
         self.assertGreaterEqual(ov["kpis"]["pipeline_value"], 4500)
         self.assertTrue(any(c["name"] == "Apex SaaS" for c in ov["p1_clients"]))
 
+    def test_personal_vs_cognivelle_job_classification(self) -> None:
+        ft = self.client.post(
+            "/api/jobs",
+            json={
+                "company": "StripeLike",
+                "role": "Full-Time Python Backend Engineer",
+                "source": "hn",
+                "location": "Remote",
+                "notes": "Salaried W-2 role with equity and benefits.",
+                "contact_email": "jobs@stripelike.test",
+            },
+        ).json()
+        self.assertEqual(ft["apply_channel"], "personal")
+        self.assertEqual(ft["engagement_type"], "full_time")
+
+        ct = self.client.post(
+            "/api/jobs",
+            json={
+                "company": "StartupXYZ",
+                "role": "Contract AI Engineer to build an MVP",
+                "source": "hn",
+                "location": "Remote",
+                "notes": "Looking for a freelance contractor or small agency for a 6-week MVP project.",
+                "contact_email": "founder@startupxyz.test",
+            },
+        ).json()
+        self.assertEqual(ct["apply_channel"], "cognivelle")
+        self.assertIn(ct["engagement_type"], ("contract", "freelance", "agency_project"))
+
+        # Draft for Cognivelle lead pitches the studio
+        draft = self.client.post(f"/api/jobs/{ct['id']}/draft", json={"use_ai": False}).json()
+        self.assertIn("Cognivelle", draft["subject"])
+
+        # Filter endpoint works
+        filtered = self.client.get("/api/jobs?apply_channel=cognivelle").json()
+        self.assertEqual(filtered["total"], 1)
+        self.assertEqual(filtered["items"][0]["company"], "StartupXYZ")
+
 
 if __name__ == "__main__":
     unittest.main()

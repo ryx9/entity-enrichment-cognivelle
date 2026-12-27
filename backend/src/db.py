@@ -341,6 +341,13 @@ _SOCIAL_EXTRA_COLUMNS = {
     "classified_by": "TEXT DEFAULT 'heuristic'",
 }
 
+_OA_LEAD_EXTRA_COLUMNS = {
+    "apply_channel": "TEXT DEFAULT ''",      # 'personal' | 'cognivelle'
+    "engagement_type": "TEXT DEFAULT ''",    # 'full_time' | 'part_time' | 'contract' | 'freelance' | 'agency_project' | 'founder_collab'
+    "channel_reason": "TEXT DEFAULT ''",
+    "classified_by": "TEXT DEFAULT 'heuristic'",
+}
+
 
 _INITIALIZED_PATHS: set[str] = set()
 
@@ -366,6 +373,12 @@ def init_unified_db(path: Path | None = None) -> Path:
         for col, definition in _SOCIAL_EXTRA_COLUMNS.items():
             if col not in existing_social_cols:
                 conn.execute(f"ALTER TABLE social_posts ADD COLUMN {col} {definition}")
+        existing_oa_cols = {
+            row[1] for row in conn.execute("PRAGMA table_info(oa_leads)").fetchall()
+        }
+        for col, definition in _OA_LEAD_EXTRA_COLUMNS.items():
+            if col not in existing_oa_cols:
+                conn.execute(f"ALTER TABLE oa_leads ADD COLUMN {col} {definition}")
         conn.commit()
     finally:
         conn.close()

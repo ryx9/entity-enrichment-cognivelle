@@ -266,6 +266,137 @@ def score_heuristic(
     return score, "; ".join(reasons), best_cv, cv_reason, is_remote
 
 
+def classify_apply_channel_heuristic(
+    role: str,
+    company: str,
+    text: str,
+    source: str,
+) -> dict[str, str]:
+    """Deterministic Personal vs Cognivelle classifier (zero-latency fallback)."""
+    blob = f"{company} {role} {text}".lower()
+    if source in STARTUP_SOURCES:
+        return {
+            "apply_channel": "cognivelle",
+            "engagement_type": "founder_collab",
+            "channel_reason": f"Startup launch / funding signal ({source}) — pitch Cognivelle collaboration",
+            "classified_by": "heuristic",
+        }
+
+    agency_signals = (
+        "contract", "contractor", "freelance", "consulting", "consultant",
+        "agency", "vendor", "b2b", "project-based", "project based", "fixed price",
+        "hourly", "build an mvp", "mvp", "retainer", "outsource", "part-time contract",
+    )
+    part_time_signals = ("part-time", "part time", "20 hrs", "20 hours", "15 hours", "flexible hours")
+    full_time_signals = ("full-time", "full time", "salaried", "w-2", "w2", "benefits", "equity", "401k", "pto", "permanent")
+
+    if any(k in blob for k in agency_signals):
+        eng = "contract" if "contract" in blob else "freelance" if "freelance" in blob else "agency_project"
+        return {
+            "apply_channel": "cognivelle",
+            "engagement_type": eng,
+            "channel_reason": f"Contract/freelance/project signal detected ({eng}) — pitch via Cognivelle",
+            "classified_by": "heuristic",
+        }
+    if any(k in blob for k in part_time_signals):
+        return {
+            "apply_channel": "personal",
+            "engagement_type": "part_time",
+            "channel_reason": "Part-time employment role — apply personally",
+            "classified_by": "heuristic",
+        }
+    if any(k in blob for k in full_time_signals):
+        return {
+            "apply_channel": "personal",
+            "engagement_type": "full_time",
+            "channel_reason": "Full-time employment role — apply personally with CV",
+            "classified_by": "heuristic",
+        }
+    return {
+        "apply_channel": "personal",
+        "engagement_type": "full_time",
+        "channel_reason": "Standard hiring post — default to personal application",
+        "classified_by": "heuristic",
+    }
+
+
+def classify_apply_channel(
+    role: str,
+    company: str,
+    text: str,
+    source: str,
+    *,
+    use_ai: bool = True,
+) -> dict[str, str]:
+    """Classify whether a HN/board/startup lead should be applied personally or via Cognivelle."""
+    fallback = classify_apply_channel_heuristic(role, company, text, source)
+    if not use_ai:
+        return fallback
+    try:
+        from .agent_chat import _find_groq_key
+
+        api_key = _find_groq_key()
+        if not api_key:
+            return fallback
+
+        from groq import Groq
+
+        client = Groq(api_key=api_key)
+        model = os.getenv("GROQ_CLASSIFIER_MODEL") or os.getenv("GROQ_MODEL") or "openai/gpt-oss-20b"
+        prompt = (
+            "Classify this job/startup lead for a solo AI & full-stack engineer who also runs a small studio called Cognivelle.\n"
+            f"Source: {source}\nCompany: {company}\nRole/Title: {role}\nDetails: {text[:1000]}\n\n"
+            "Rules:\n"
+            "- 'personal': full-time, part-time, salaried, W-2, equity employee roles where an individual applies with a CV.\n"
+            "- 'cognivelle': contract, freelance, consulting, agency, MVP build, B2B project, or Show HN/funding founder collaboration.\n\n"
+            "Return strict JSON with keys:\n"
+            "- apply_channel: 'personal' | 'cognivelle'\n"
+            "- engagement_type: 'full_time' | 'part_time' | 'contract' | 'freelance' | 'agency_project' | 'founder_collab'\n"
+            "- channel_reason: concise 1-sentence reason (max 140 chars)"
+        )
+        resp = client.chat.completions.create(
+            model=model,
+            messages=[{"role": "user", "content": prompt}],
+            temperature=0.1,
+            max_tokens=180,
+            response_format={"type": "json_object"},
+        )
+        data = json.loads(resp.choices[0].message.content or "{}")
+        ch = str(data.get("apply_channel") or "").lower()
+        if ch not in ("personal", "cognivelle"):
+            return fallback
+        eng = str(data.get("engagement_type") or fallback["engagement_type"]).lower()
+        if eng not in ("full_time", "part_time", "contract", "freelance", "agency_project", "founder_collab"):
+            eng = fallback["engagement_type"]
+        return {
+            "apply_channel": ch,
+            "engagement_type": eng,
+            "channel_reason": str(data.get("channel_reason") or fallback["channel_reason"])[:240],
+            "classified_by": "groq",
+        }
+    except Exception:
+        return fallback
+
+
+def classify_stored_job_lead(lead_id: str, use_ai: bool = True) -> dict[str, Any]:
+    lead = get_job_lead(lead_id)
+    cls = classify_apply_channel(
+        lead.get("role") or "",
+        lead.get("company") or "",
+        lead.get("description") or lead.get("notes") or "",
+        lead.get("source") or "",
+        use_ai=use_ai,
+    )
+    with get_conn() as conn:
+        conn.execute(
+            """UPDATE oa_leads
+               SET apply_channel = ?, engagement_type = ?, channel_reason = ?, classified_by = ?
+               WHERE id = ?""",
+            (cls["apply_channel"], cls["engagement_type"], cls["channel_reason"], cls["classified_by"], lead_id),
+        )
+    return get_job_lead(lead_id)
+
+
 def screen_pending_jobs(limit: int = 40) -> dict[str, Any]:
     settings = get_workspace_settings()
     threshold = int(settings.get("fit_threshold", 58))
@@ -298,13 +429,32 @@ def screen_pending_jobs(limit: int = 40) -> dict[str, Any]:
                 r["source"] or "",
                 settings,
             )
+            cls = classify_apply_channel(
+                r["role"] or "",
+                r["company"] or "",
+                raw_text,
+                r["source"] or "",
+                use_ai=True,
+            )
             if fit >= threshold and is_remote:
                 status = "Qualified" if r["contact_email"] else "No contact email"
             else:
                 status = "Skipped"
             conn.execute(
-                "UPDATE oa_leads SET fit = ?, cv = ?, status = ? WHERE id = ?",
-                (fit, cv, status, r["id"]),
+                """UPDATE oa_leads
+                   SET fit = ?, cv = ?, status = ?,
+                       apply_channel = ?, engagement_type = ?, channel_reason = ?, classified_by = ?
+                   WHERE id = ?""",
+                (
+                    fit,
+                    cv,
+                    status,
+                    cls["apply_channel"],
+                    cls["engagement_type"],
+                    cls["channel_reason"],
+                    cls["classified_by"],
+                    r["id"],
+                ),
             )
             conn.execute(
                 """INSERT INTO oa_lead_assessments (lead_id, score_reason, cv_reason, company_text, is_remote, assessed_at)
@@ -336,6 +486,7 @@ def create_manual_job_lead(payload: dict[str, Any]) -> dict[str, Any]:
     fit, score_reason, cv, cv_reason, is_remote = score_heuristic(
         role, company, notes, location, source, settings
     )
+    cls = classify_apply_channel(role, company, notes, source, use_ai=True)
     status = "Qualified" if fit >= int(settings.get("fit_threshold", 58)) else "New"
     if not contact_email and status == "Qualified":
         status = "No contact email"
@@ -363,8 +514,9 @@ def create_manual_job_lead(payload: dict[str, Any]) -> dict[str, Any]:
         conn.execute(
             """INSERT INTO oa_leads
                (id, domain, company, role, source, hash, status, fit, cv, owner_member_id,
-                source_link, contact_email, location, apply_through_source, notes, created_at)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)""",
+                source_link, contact_email, location, apply_through_source, notes,
+                apply_channel, engagement_type, channel_reason, classified_by, created_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?)""",
             (
                 lead_id,
                 domain,
@@ -380,6 +532,10 @@ def create_manual_job_lead(payload: dict[str, Any]) -> dict[str, Any]:
                 contact_email or None,
                 location,
                 notes or None,
+                cls["apply_channel"],
+                cls["engagement_type"],
+                cls["channel_reason"],
+                cls["classified_by"],
                 now_iso(),
             ),
         )
@@ -427,6 +583,7 @@ def list_job_leads(
     status: str = "",
     source: str = "",
     cv: str = "",
+    apply_channel: str = "",
     min_fit: int | None = None,
     has_email: bool | None = None,
     owner_member_id: int | None = None,
@@ -452,6 +609,9 @@ def list_job_leads(
     if cv:
         clauses.append("l.cv = ?")
         params.append(cv)
+    if apply_channel:
+        clauses.append("l.apply_channel = ?")
+        params.append(apply_channel)
     if min_fit is not None:
         clauses.append("COALESCE(l.fit, 0) >= ?")
         params.append(min_fit)
@@ -497,7 +657,7 @@ def list_job_leads(
 
 
 def update_job_lead(lead_id: str, patch: dict[str, Any]) -> dict[str, Any]:
-    allowed = {"status", "contact_email", "notes", "owner_member_id", "cv", "fit", "role", "location"}
+    allowed = {"status", "contact_email", "notes", "owner_member_id", "cv", "fit", "role", "location", "apply_channel", "engagement_type", "channel_reason"}
     updates: list[str] = []
     params: list[Any] = []
     for k, v in patch.items():
@@ -595,17 +755,18 @@ def draft_job_email(lead_id: str, custom_note: str = "") -> dict[str, Any]:
     company = lead.get("company") or "your team"
 
     is_founder = lead.get("source") in STARTUP_SOURCES
-    if is_founder:
-        subject = f"Would love to help {company} build faster"
+    is_cognivelle = lead.get("apply_channel") == "cognivelle" or is_founder
+    if is_cognivelle:
+        studio = settings.get("workspace_name") or "Cognivelle"
+        subject = f"{studio} x {company} — {role_label}"
         body = (
             f"Hi {company} team,\n\n"
-            f"I saw {company} recently and really liked what you're building. "
-            f"I'm {name}, an {summary.lower() if not summary.startswith('AI') else summary}\n\n"
-            f"A couple of relevant projects:\n{proj_block}\n\n"
+            f"I saw {company}'s post regarding {role_label} and wanted to reach out from {studio}. "
+            f"We help teams ship web apps, AI features, and automation systems fast without long hiring cycles.\n\n"
+            f"A couple of relevant builds:\n{proj_block}\n\n"
             f"{custom_note + chr(10) + chr(10) if custom_note else ''}"
-            f"If you need an extra pair of hands on product engineering, AI features, or automation, "
-            f"I'd love to connect. I've attached my CV for context.\n\n"
-            f"Best,\n{name}"
+            f"If you're open to a focused contract or project partnership, I'd love to share a quick proposal.\n\n"
+            f"Best,\n{name} · {studio}"
         )
     else:
         subject = f"Application: {role_label} at {company}"

@@ -115,6 +115,7 @@ def get_jobs(
     status: str = "",
     source: str = "",
     cv: str = "",
+    apply_channel: str = "",
     min_fit: int | None = None,
     has_email: bool | None = None,
     owner_member_id: int | None = None,
@@ -127,6 +128,7 @@ def get_jobs(
         status=status,
         source=source,
         cv=cv,
+        apply_channel=apply_channel,
         min_fit=min_fit,
         has_email=has_email,
         owner_member_id=owner_member_id,
@@ -193,6 +195,14 @@ def draft_job(lead_id: str, payload: dict[str, Any] | None = None) -> dict[str, 
 @app.delete("/api/jobs/{lead_id}")
 def delete_job(lead_id: str) -> dict[str, Any]:
     return jobs.delete_job_lead(lead_id)
+
+
+@app.post("/api/jobs/{lead_id}/classify")
+def classify_job(lead_id: str, payload: dict[str, Any] | None = None) -> dict[str, Any]:
+    try:
+        return jobs.classify_stored_job_lead(lead_id, use_ai=bool((payload or {}).get("use_ai", True)))
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
 
 
 @app.post("/api/jobs/batch-draft")
