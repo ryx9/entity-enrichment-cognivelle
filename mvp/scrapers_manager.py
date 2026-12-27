@@ -98,6 +98,12 @@ def get_services_status() -> dict[str, dict[str, Any]]:
             "type": "python",
             "log": str(LOGS_DIR / "redditScraper.log"),
         },
+        "FbScraper": {
+            "name": "Facebook Groups Poller (Go)",
+            "port": None,
+            "type": "go",
+            "log": str(LOGS_DIR / "fbScraper.log"),
+        },
         "pymapscraper": {
             "name": "Google Maps Subprocess Scraper",
             "port": None,
@@ -206,6 +212,31 @@ def start_service(service_name: str) -> dict[str, Any]:
                     env=env,
                     preexec_fn=os.setpgrp,
                 )
+
+        elif service_name == "FbScraper":
+            fb_dir = pipeline_dir / "FbScraper"
+            fb_bin = fb_dir / "poller"
+            if fb_bin.exists():
+                proc = subprocess.Popen(
+                    [str(fb_bin)],
+                    cwd=str(fb_dir),
+                    stdout=fout,
+                    stderr=subprocess.STDOUT,
+                    env=env,
+                    preexec_fn=os.setpgrp,
+                )
+            elif (fb_dir / "run-poller.sh").exists():
+                proc = subprocess.Popen(
+                    ["bash", str(fb_dir / "run-poller.sh")],
+                    cwd=str(fb_dir),
+                    stdout=fout,
+                    stderr=subprocess.STDOUT,
+                    env=env,
+                    preexec_fn=os.setpgrp,
+                )
+            else:
+                fout.close()
+                return {"status": "failed", "error": "FbScraper/poller binary not found"}
 
         if proc:
             pids[service_name] = proc.pid

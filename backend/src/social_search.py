@@ -330,18 +330,29 @@ def classify_pending_social_posts(limit: int = 12) -> dict[str, Any]:
     return {"processed": len(rows), "groq_classified": groq_done, "heuristic_fallback": fallback}
 
 
-def _search_web_direct(query: str, max_results: int = 10) -> list[dict[str, str]]:
+def _search_web_direct(
+    query: str,
+    max_results: int = 10,
+    include_domains: list[str] | None = None,
+) -> list[dict[str, str]]:
     """Lightweight HTTP search using Exa, Tavily, or Firecrawl directly (no crawlee dependency)."""
     from .delivery import _env_lookup
 
     exa_key = _env_lookup("EXA_API_KEY")
     if exa_key:
         try:
+            body: dict[str, Any] = {
+                "query": query,
+                "numResults": max_results,
+                "contents": {"text": {"maxCharacters": 800}},
+            }
+            if include_domains:
+                body["includeDomains"] = include_domains
             with httpx.Client(timeout=15.0) as client:
                 r = client.post(
                     "https://api.exa.ai/search",
                     headers={"x-api-key": exa_key, "Content-Type": "application/json"},
-                    json={"query": query, "numResults": max_results, "contents": {"text": {"maxCharacters": 800}}},
+                    json=body,
                 )
                 r.raise_for_status()
                 results = r.json().get("results") or []
@@ -361,11 +372,16 @@ def _search_web_direct(query: str, max_results: int = 10) -> list[dict[str, str]
     tavily_key = _env_lookup("TAVILY_API_KEY")
     if tavily_key:
         try:
+            body = {
+                "api_key": tavily_key,
+                "query": query,
+                "max_results": max_results,
+                "search_depth": "basic",
+            }
+            if include_domains:
+                body["include_domains"] = include_domains
             with httpx.Client(timeout=15.0) as client:
-                r = client.post(
-                    "https://api.tavily.com/search",
-                    json={"api_key": tavily_key, "query": query, "max_results": max_results, "search_depth": "basic"},
-                )
+                r = client.post("https://api.tavily.com/search", json=body)
                 r.raise_for_status()
                 results = r.json().get("results") or []
                 if results:
@@ -737,7 +753,12 @@ def search_facebook_live(
         fb_query = f"site:facebook.com/groups {fb_query}"
 
     try:
-        raw_results = _search_web_direct(fb_query, max_results=max_results)
+        raw_results = _search_web_direct(
+            fb_query,
+            max_results=max_results,
+            include_domains=["facebook.com"],
+        )
+        raw_results = [r for r in raw_results if "facebook.com" in str(r.get("url") or "").lower()]
     except Exception as exc:
         return {
             "items": [],

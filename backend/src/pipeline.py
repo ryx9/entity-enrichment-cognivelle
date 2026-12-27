@@ -28,7 +28,7 @@ def run_unified_pipeline(
     screen_jobs: bool = True,
     auto_draft: bool = True,
     auto_draft_limit: int = 10,
-    include_reddit: bool = True,
+    include_reddit: bool = False,
     include_facebook: bool = True,
     use_ai_drafts: bool = False,
 ) -> dict[str, Any]:

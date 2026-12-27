@@ -58,28 +58,10 @@ class SocialPoller:
         self.last_run_at = now_iso()
         self.runs += 1
 
-        # 1. Reddit live RSS + keyword filter + Groq classification
-        try:
-            rd = search_reddit_live(
-                subreddits=settings.get("reddit_subreddits"),
-                keywords=settings.get("reddit_keywords"),
-                limit=15,
-                save=True,
-            )
-            if rd.get("error"):
-                self.last_reddit_status = str(rd["error"])[:180]
-                if "429" in self.last_reddit_status:
-                    self._backoff_seconds = min(3600, max(600, self._backoff_seconds * 2 or 600))
-                else:
-                    self._backoff_seconds = 0
-            else:
-                self.last_reddit_count = int(rd.get("count", 0))
-                self.last_reddit_status = f"ok ({self.last_reddit_count} posts, {rd.get('groq_classified', 0)} Groq)"
-                self._backoff_seconds = 0
-        except Exception as exc:
-            self.last_reddit_status = f"error: {str(exc)[:140]}"
+        # Reddit polling is skipped by default (use Facebook + Remote Jobs focus)
+        self.last_reddit_status = "skipped (disabled in favor of Facebook)"
 
-        # 2. Facebook live search (only if search router key is configured)
+        # Facebook live search (strictly scoped to facebook.com via Exa/Tavily/Firecrawl)
         if readiness.get("search_router"):
             queries = settings.get("facebook_queries") or []
             if queries:
