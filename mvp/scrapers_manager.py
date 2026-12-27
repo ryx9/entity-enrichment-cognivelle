@@ -178,6 +178,8 @@ def start_service(service_name: str) -> dict[str, Any]:
 
         elif service_name == "leadIngestion":
             ingest_dir = pipeline_dir / "leadIngestion"
+            if not (ingest_dir / "dist" / "index.js").exists() and (ingest_dir / "package.json").exists():
+                subprocess.run(["npm", "run", "build"], cwd=str(ingest_dir), check=False, stdout=fout, stderr=subprocess.STDOUT)
             if (ingest_dir / "dist" / "index.js").exists():
                 cmd = ["node", "dist/index.js"]
                 proc = subprocess.Popen(
@@ -188,6 +190,9 @@ def start_service(service_name: str) -> dict[str, Any]:
                     env=env,
                     preexec_fn=os.setpgrp,
                 )
+            else:
+                fout.close()
+                return {"status": "failed", "error": "leadIngestion/dist/index.js not found — run npm install && npm run build in IngestionAutomationPipeline/leadIngestion"}
 
         elif service_name == "RedditScraper":
             reddit_dir = pipeline_dir / "RedditScraper"
