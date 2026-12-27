@@ -1,0 +1,16 @@
+role_type: web
+name: Rizwan Abdullah
+summary: Web developer with hands-on experience building Next.js and Supabase applications and integrating web services with AI workflows.
+skills: [Next.js, React, TypeScript, Tailwind CSS, Supabase, PostgreSQL, Express, FastAPI, REST APIs, LangGraph]
+projects:
+  - name: DAR-E-ARQAM school management system
+    one_liner: Built a Next.js and Supabase school operations app with role-based staff workflows and a WhatsApp communication service.
+    link: https://github.com/ryx9/DAR-E-ARQAM
+  - name: Real estate listing and booking platform
+    one_liner: Built viewing and availability workflows with timezone conversion and database-backed booking conflict checks.
+    link: https://github.com/ryx9/realtors-cognivelle
+  - name: DASBot school assistant
+    one_liner: Connected a FastAPI and LangGraph assistant to a WhatsApp gateway and added escalation to school staff.
+    link: https://github.com/ryx9/DASBot
+links:
+  - https://dev-rizz.vercel.app/

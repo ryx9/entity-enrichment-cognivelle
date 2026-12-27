@@ -1,0 +1,17 @@
+role_type: ai_ml
+name: Rizwan Abdullah
+summary: AI undergraduate with research experience in aerial-ground person re-identification and hands-on work in retrieval and model evaluation.
+skills: [Python, PyTorch, TensorFlow, computer vision, model evaluation, LoRA, LangGraph, RAG, FAISS, FastAPI, SQL]
+projects:
+  - name: SeCap aerial-ground person re-identification
+    one_liner: Reproduced CARGO and LAGPeR experiments and recorded versioned configurations, training curves, and evaluation outputs.
+    measurable_result: The CARGO reproduction reached 61.54% Rank-1 and 54.26% mAP overall after 60 epochs.
+    link: https://github.com/ryx9/SeCap-AGPReID-reproduce/tree/main/results/reproduction
+  - name: LARPer local RAG assistant
+    one_liner: Built Markdown ingestion and SQLite storage with retrieval that combines FAISS vectors, keyword matching, and graph expansion.
+    link: https://github.com/ryx9/larper
+  - name: Lead classification pipeline
+    one_liner: Fine-tuned Qwen2.5-0.5B-Instruct with LoRA on labeled posts and served classifier inference through FastAPI.
+    link: https://github.com/ryx9/IngestionAutomationPipeline
+links:
+  - https://dev-rizz.vercel.app/

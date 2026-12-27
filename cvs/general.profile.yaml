@@ -1,0 +1,16 @@
+role_type: general
+name: Rizwan Abdullah
+summary: AI undergraduate building full-stack applications, local knowledge search, and workflow automation with Python and TypeScript.
+skills: [Python, TypeScript, SQL, Next.js, FastAPI, Supabase, PyTorch, TensorFlow, LangGraph, RAG]
+projects:
+  - name: DAR-E-ARQAM school management system
+    one_liner: Built a Next.js and Supabase application that brings school operations into one system with role-based staff views.
+    link: https://github.com/ryx9/DAR-E-ARQAM
+  - name: LARPer local knowledge assistant
+    one_liner: Built Markdown ingestion, SQLite task storage, and retrieval using FAISS embeddings, keywords, and graph expansion.
+    link: https://github.com/ryx9/larper
+  - name: DASBot school assistant
+    one_liner: Built a LangGraph assistant that answers routine WhatsApp questions from school data and escalates uncertain requests to staff.
+    link: https://github.com/ryx9/DASBot
+links:
+  - https://dev-rizz.vercel.app/
