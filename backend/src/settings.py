@@ -95,6 +95,7 @@ DEFAULT_WORKSPACE_SETTINGS: dict[str, Any] = {
         "freelance_forhire",
         "AI_Agents",
     ],
+    "reddit_rss_base_url": "",
     "reddit_keywords": [
         "hiring",
         "looking for",

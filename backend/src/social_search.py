@@ -221,11 +221,18 @@ def search_reddit_live(
         return {"items": [], "error": "Provide at least one subreddit"}
 
     joined = "+".join(subs)
+    from .delivery import _env_lookup
+    base_url = (
+        str(settings.get("reddit_rss_base_url") or "").strip()
+        or _env_lookup("REDDIT_RSS_BASE_URL")
+        or "https://www.reddit.com"
+    ).rstrip("/")
+
     if query.strip():
-        url = f"https://www.reddit.com/r/{joined}/search.rss"
+        url = f"{base_url}/r/{joined}/search.rss"
         params = {"q": query.strip(), "restrict_sr": "on", "sort": sort, "t": "week"}
     else:
-        url = f"https://www.reddit.com/r/{joined}/{sort}/.rss"
+        url = f"{base_url}/r/{joined}/{sort}/.rss"
         params = {}
 
     items: list[dict[str, Any]] = []
@@ -234,7 +241,12 @@ def search_reddit_live(
         with httpx.Client(headers={"User-Agent": _USER_AGENT}, timeout=12.0, follow_redirects=True) as client:
             resp = client.get(url, params=params)
             if resp.status_code == 429:
-                return {"items": [], "error": "Reddit rate limit reached (429). Wait a moment and retry."}
+                hint = (
+                    " Set REDDIT_RSS_BASE_URL to your self-hosted redditapis/reddit-rss instance to avoid Reddit 429 rate limits."
+                    if "reddit.com" in base_url
+                    else ""
+                )
+                return {"items": [], "error": f"Reddit rate limit reached (429). Wait a moment and retry.{hint}"}
             resp.raise_for_status()
             feed = feedparser.parse(resp.content)
             for entry in feed.entries[:limit]:
