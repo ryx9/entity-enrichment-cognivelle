@@ -121,6 +121,39 @@ def get_dashboard_overview() -> dict[str, Any]:
         team_count = conn.execute(
             "SELECT COUNT(*) FROM team_members WHERE is_active = 1"
         ).fetchone()[0]
+        pipeline_value = conn.execute(
+            "SELECT COALESCE(SUM(COALESCE(deal_value, 0)), 0) FROM businesses WHERE COALESCE(outreach_status, 'New') NOT IN ('Lost', 'Won')"
+        ).fetchone()[0]
+        won_value = conn.execute(
+            "SELECT COALESCE(SUM(COALESCE(deal_value, 0)), 0) FROM businesses WHERE outreach_status = 'Won'"
+        ).fetchone()[0]
+        closed_total = conn.execute(
+            "SELECT COUNT(*) FROM businesses WHERE outreach_status IN ('Won', 'Lost')"
+        ).fetchone()[0]
+        won_count = conn.execute(
+            "SELECT COUNT(*) FROM businesses WHERE outreach_status = 'Won'"
+        ).fetchone()[0]
+        win_rate = round((won_count / closed_total) * 100) if closed_total else 0
+        avg_job_fit = conn.execute(
+            "SELECT COALESCE(ROUND(AVG(fit)), 0) FROM oa_leads WHERE fit IS NOT NULL"
+        ).fetchone()[0]
+        followups_due = conn.execute(
+            "SELECT COUNT(*) FROM followups WHERE status = 'pending'"
+        ).fetchone()[0]
+        groq_classified_social = conn.execute(
+            "SELECT COUNT(*) FROM social_posts WHERE COALESCE(ai_classified, 0) = 1"
+        ).fetchone()[0]
+        p1_clients = [
+            dict(r)
+            for r in conn.execute(
+                """SELECT id, name, outreach_status, COALESCE(deal_value, 0) AS deal_value,
+                          COALESCE(priority, 'P2') AS priority, COALESCE(next_action, '') AS next_action
+                   FROM businesses
+                   WHERE COALESCE(outreach_status, 'New') NOT IN ('Won', 'Lost')
+                   ORDER BY (COALESCE(priority, 'P2') = 'P1') DESC, COALESCE(deal_value, 0) DESC, updated_at DESC
+                   LIMIT 5"""
+            ).fetchall()
+        ]
         top_jobs = [
             dict(r)
             for r in conn.execute(
@@ -168,8 +201,15 @@ def get_dashboard_overview() -> dict[str, Any]:
             "sent_today": sent_today,
             "daily_cap": int(settings.get("daily_send_cap", 15)),
             "active_team_members": team_count,
+            "pipeline_value": pipeline_value,
+            "won_value": won_value,
+            "win_rate": win_rate,
+            "avg_job_fit": int(avg_job_fit or 0),
+            "followups_due": followups_due,
+            "groq_classified_social": groq_classified_social,
         },
         "client_funnel": biz_stages,
+        "p1_clients": p1_clients,
         "top_jobs": top_jobs,
         "recent_clients": recent_clients,
         "recent_social": recent_social,

@@ -132,6 +132,11 @@ def create_business(payload: dict[str, Any]) -> dict[str, Any]:
     notes = str(payload.get("notes") or "").strip()
     status = str(payload.get("outreach_status") or "New").strip()
     score = int(payload.get("lead_score") or payload.get("opportunity_score") or 0)
+    deal_value = int(payload.get("deal_value") or 0)
+    priority = str(payload.get("priority") or "P2").upper()
+    if priority not in ("P1", "P2", "P3"):
+        priority = "P2"
+    next_action = str(payload.get("next_action") or "").strip()
     assigned_member_id = payload.get("assigned_member_id")
     assigned_member_name = payload.get("assigned_member_name")
 
@@ -158,8 +163,8 @@ def create_business(payload: dict[str, Any]) -> dict[str, Any]:
             """INSERT INTO businesses
                (name, website, updated_at, notes, outreach_status, opportunity_score, lead_score,
                 location, source, source_url, category, phone, email, assigned_member_id,
-                assigned_member_name, assigned_at)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                assigned_member_name, assigned_at, deal_value, priority, next_action)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
             (
                 name,
                 website,
@@ -177,6 +182,9 @@ def create_business(payload: dict[str, Any]) -> dict[str, Any]:
                 assigned_member_id,
                 assigned_member_name,
                 ts if assigned_member_id else None,
+                deal_value,
+                priority,
+                next_action,
             ),
         )
         biz_id = cur.lastrowid
@@ -200,6 +208,9 @@ def update_business(business_id: int, patch: dict[str, Any]) -> dict[str, Any]:
         "is_populated",
         "assigned_member_id",
         "assigned_member_name",
+        "deal_value",
+        "priority",
+        "next_action",
     }
     updates: list[str] = ["updated_at = ?"]
     params: list[Any] = [now_iso()]

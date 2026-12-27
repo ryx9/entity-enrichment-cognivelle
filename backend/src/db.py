@@ -328,6 +328,17 @@ _BUSINESS_EXTRA_COLUMNS = {
     "assigned_member_name": "TEXT",
     "assigned_at": "TEXT",
     "raw_data": "TEXT DEFAULT ''",
+    "deal_value": "INTEGER DEFAULT 0",
+    "priority": "TEXT DEFAULT 'P2'",
+    "next_action": "TEXT DEFAULT ''",
+}
+
+_SOCIAL_EXTRA_COLUMNS = {
+    "ai_classified": "INTEGER DEFAULT 0",
+    "ai_track": "TEXT DEFAULT ''",
+    "ai_reason": "TEXT DEFAULT ''",
+    "ai_suggested_pitch": "TEXT DEFAULT ''",
+    "classified_by": "TEXT DEFAULT 'heuristic'",
 }
 
 
@@ -349,6 +360,12 @@ def init_unified_db(path: Path | None = None) -> Path:
         for col, definition in _BUSINESS_EXTRA_COLUMNS.items():
             if col not in existing_cols:
                 conn.execute(f"ALTER TABLE businesses ADD COLUMN {col} {definition}")
+        existing_social_cols = {
+            row[1] for row in conn.execute("PRAGMA table_info(social_posts)").fetchall()
+        }
+        for col, definition in _SOCIAL_EXTRA_COLUMNS.items():
+            if col not in existing_social_cols:
+                conn.execute(f"ALTER TABLE social_posts ADD COLUMN {col} {definition}")
         conn.commit()
     finally:
         conn.close()

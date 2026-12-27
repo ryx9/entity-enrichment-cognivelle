@@ -226,6 +226,43 @@ class UnifiedBackendTests(unittest.TestCase):
         )
         self.assertEqual(bad.status_code, 400)
 
+    def test_social_groq_post_filter_and_bd_metrics(self) -> None:
+        # Without Groq key, gracefully falls back to heuristic and records classified_by
+        post = self.client.post(
+            "/api/social/import",
+            json={
+                "platform": "reddit",
+                "community": "r/forhire",
+                "title": "[Hiring] Need AI automation developer paid project",
+                "body": "Budget $2500 to automate lead routing.",
+                "author": "founder_x",
+            },
+        ).json()
+        self.assertIn(post["classified_by"], ("groq", "heuristic"))
+
+        # Classify-pending endpoint works cleanly
+        batch = self.client.post("/api/social/classify-pending", json={"limit": 5}).json()
+        self.assertIn("groq_classified", batch)
+        self.assertIn("heuristic_fallback", batch)
+
+        # Enterprise solo BD fields: deal_value, priority, next_action -> reflected in overview
+        biz = self.client.post(
+            "/api/crm/businesses",
+            json={
+                "name": "Apex SaaS",
+                "deal_value": 4500,
+                "priority": "P1",
+                "next_action": "Send tailored Loom walkthrough",
+                "outreach_status": "Qualified",
+            },
+        ).json()
+        self.assertEqual(biz["deal_value"], 4500)
+        self.assertEqual(biz["priority"], "P1")
+
+        ov = self.client.get("/api/overview").json()
+        self.assertGreaterEqual(ov["kpis"]["pipeline_value"], 4500)
+        self.assertTrue(any(c["name"] == "Apex SaaS" for c in ov["p1_clients"]))
+
 
 if __name__ == "__main__":
     unittest.main()

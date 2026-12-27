@@ -58,6 +58,149 @@ def _score_social_intent(text: str, keywords: list[str]) -> tuple[int, str, list
     return score, label, matched[:8]
 
 
+def _classify_with_groq(item: dict[str, Any]) -> dict[str, Any]:
+    """Post-filter Groq BD classifier for Reddit & Facebook leads.
+
+    Runs only on posts that pass the initial keyword/heuristic filter so token
+    budget is protected. Falls back cleanly to heuristic values if no Groq key
+    is configured or if the API errors.
+    """
+    from .agent_chat import _find_groq_key
+
+    api_key = _find_groq_key()
+    if not api_key:
+        return {
+            "ai_classified": 0,
+            "ai_track": "",
+            "ai_reason": "Groq key not configured — scored by keyword filter",
+            "ai_suggested_pitch": "",
+            "classified_by": "heuristic",
+        }
+
+    try:
+        import os
+        from groq import Groq
+
+        client = Groq(api_key=api_key)
+        model = os.getenv("GROQ_CLASSIFIER_MODEL") or os.getenv("GROQ_MODEL") or "openai/gpt-oss-20b"
+        prompt = (
+            "You are an enterprise Business Development (BD) lead qualifier for a solo AI & full-stack engineer.\n"
+            "Classify this social media post that passed initial keyword filtering.\n"
+            f"Platform: {item.get('platform')}\n"
+            f"Community: {item.get('community')}\n"
+            f"Title: {item.get('title', '')[:300]}\n"
+            f"Body: {item.get('body', '')[:900]}\n\n"
+            "Return strict JSON with keys:\n"
+            "- is_lead: boolean (true if real paying client opportunity or real remote hiring post; false for self-promo/[FOR HIRE]/noise)\n"
+            "- track: 'client' | 'job' | 'skip'\n"
+            "- intent_score: integer 0-100\n"
+            "- intent_label: 'high_intent' | 'potential' | 'low' | 'skip'\n"
+            "- reason: concise 1-sentence BD rationale (max 140 chars)\n"
+            "- suggested_pitch: tailored 1-2 sentence DM/email opener if is_lead else empty string"
+        )
+        resp = client.chat.completions.create(
+            model=model,
+            messages=[{"role": "user", "content": prompt}],
+            temperature=0.1,
+            max_tokens=320,
+            response_format={"type": "json_object"},
+        )
+        data = json.loads(resp.choices[0].message.content or "{}")
+        is_lead = bool(data.get("is_lead", False))
+        track = str(data.get("track") or ("skip" if not is_lead else "client")).lower()
+        if track not in ("client", "job", "skip"):
+            track = "skip" if not is_lead else "client"
+        ai_score = max(0, min(100, int(data.get("intent_score", item.get("intent_score", 0)))))
+        ai_label = str(data.get("intent_label") or ("high_intent" if ai_score >= 70 else "potential" if ai_score >= 45 else "low")).lower()
+        if not is_lead or track == "skip":
+            ai_label = "low"
+            ai_score = min(ai_score, 35)
+        return {
+            "ai_classified": 1,
+            "ai_track": track,
+            "ai_reason": str(data.get("reason") or "")[:240],
+            "ai_suggested_pitch": str(data.get("suggested_pitch") or "")[:500],
+            "classified_by": "groq",
+            "intent_score": ai_score,
+            "intent_label": ai_label,
+        }
+    except Exception as exc:
+        return {
+            "ai_classified": 0,
+            "ai_track": "",
+            "ai_reason": f"Groq unavailable ({str(exc)[:80]}) — heuristic score kept",
+            "ai_suggested_pitch": "",
+            "classified_by": "heuristic",
+        }
+
+
+def _apply_ai_classification(item: dict[str, Any], *, min_heuristic_score: int = 30) -> dict[str, Any]:
+    if int(item.get("intent_score", 0)) < min_heuristic_score:
+        item.setdefault("ai_classified", 0)
+        item.setdefault("ai_track", "skip")
+        item.setdefault("ai_reason", "Filtered out before Groq (low keyword score)")
+        item.setdefault("ai_suggested_pitch", "")
+        item.setdefault("classified_by", "heuristic")
+        return item
+    ai = _classify_with_groq(item)
+    item.update(ai)
+    return item
+
+
+def classify_stored_social_post(post_id: str) -> dict[str, Any]:
+    with get_conn() as conn:
+        row = conn.execute("SELECT * FROM social_posts WHERE id = ?", (post_id,)).fetchone()
+    if not row:
+        raise KeyError("Social post not found")
+    item = dict(row)
+    ai = _classify_with_groq(item)
+    new_score = ai.get("intent_score", item["intent_score"])
+    new_label = ai.get("intent_label", item["intent_label"])
+    with get_conn() as conn:
+        conn.execute(
+            """UPDATE social_posts
+               SET intent_score = ?, intent_label = ?, ai_classified = ?, ai_track = ?,
+                   ai_reason = ?, ai_suggested_pitch = ?, classified_by = ?
+               WHERE id = ?""",
+            (
+                new_score,
+                new_label,
+                ai["ai_classified"],
+                ai["ai_track"],
+                ai["ai_reason"],
+                ai["ai_suggested_pitch"],
+                ai["classified_by"],
+                post_id,
+            ),
+        )
+        updated = dict(conn.execute("SELECT * FROM social_posts WHERE id = ?", (post_id,)).fetchone())
+    try:
+        updated["matched_keywords"] = json.loads(updated["matched_keywords"])
+    except json.JSONDecodeError:
+        updated["matched_keywords"] = []
+    return updated
+
+
+def classify_pending_social_posts(limit: int = 12) -> dict[str, Any]:
+    with get_conn() as conn:
+        rows = conn.execute(
+            """SELECT id FROM social_posts
+               WHERE status = 'new' AND COALESCE(ai_classified, 0) = 0 AND intent_score >= 30
+               ORDER BY intent_score DESC, created_at DESC
+               LIMIT ?""",
+            (max(1, min(30, limit)),),
+        ).fetchall()
+    groq_done = 0
+    fallback = 0
+    for r in rows:
+        updated = classify_stored_social_post(r["id"])
+        if updated.get("classified_by") == "groq":
+            groq_done += 1
+        else:
+            fallback += 1
+    return {"processed": len(rows), "groq_classified": groq_done, "heuristic_fallback": fallback}
+
+
 def search_reddit_live(
     subreddits: list[str] | None = None,
     keywords: list[str] | None = None,
@@ -117,14 +260,27 @@ def search_reddit_live(
     except Exception as exc:
         error = f"Reddit fetch error: {exc}"
 
+    # Stage 2: run Groq classification on top filtered candidates (cap per fetch to protect rate limits)
+    items.sort(key=lambda x: x["intent_score"], reverse=True)
+    groq_count = 0
+    for item in items:
+        if groq_count >= 10:
+            item.setdefault("classified_by", "heuristic")
+            continue
+        if item["intent_score"] >= 35:
+            _apply_ai_classification(item, min_heuristic_score=35)
+            if item.get("classified_by") == "groq":
+                groq_count += 1
+
     if save and items:
         with get_conn() as conn:
             for item in items:
                 conn.execute(
                     """INSERT OR IGNORE INTO social_posts
                        (id, platform, community, title, body, author, url, matched_keywords,
-                        intent_score, intent_label, status, published_at, created_at)
-                       VALUES (?, 'reddit', ?, ?, ?, ?, ?, ?, ?, ?, 'new', ?, ?)""",
+                        intent_score, intent_label, status, published_at, created_at,
+                        ai_classified, ai_track, ai_reason, ai_suggested_pitch, classified_by)
+                       VALUES (?, 'reddit', ?, ?, ?, ?, ?, ?, ?, ?, 'new', ?, ?, ?, ?, ?, ?, ?)""",
                     (
                         item["id"],
                         item["community"],
@@ -137,10 +293,15 @@ def search_reddit_live(
                         item["intent_label"],
                         item["published_at"],
                         now_iso(),
+                        item.get("ai_classified", 0),
+                        item.get("ai_track", ""),
+                        item.get("ai_reason", ""),
+                        item.get("ai_suggested_pitch", ""),
+                        item.get("classified_by", "heuristic"),
                     ),
                 )
     items.sort(key=lambda x: x["intent_score"], reverse=True)
-    return {"items": items, "count": len(items), "subreddits": subs, "error": error}
+    return {"items": items, "count": len(items), "groq_classified": groq_count, "subreddits": subs, "error": error}
 
 
 def search_facebook_live(
@@ -199,14 +360,23 @@ def search_facebook_live(
             }
         )
 
+    items.sort(key=lambda x: x["intent_score"], reverse=True)
+    groq_count = 0
+    for item in items[:10]:
+        if item["intent_score"] >= 35:
+            _apply_ai_classification(item, min_heuristic_score=35)
+            if item.get("classified_by") == "groq":
+                groq_count += 1
+
     if save and items:
         with get_conn() as conn:
             for item in items:
                 conn.execute(
                     """INSERT OR IGNORE INTO social_posts
                        (id, platform, community, title, body, author, url, matched_keywords,
-                        intent_score, intent_label, status, published_at, created_at)
-                       VALUES (?, 'facebook', ?, ?, ?, ?, ?, ?, ?, ?, 'new', ?, ?)""",
+                        intent_score, intent_label, status, published_at, created_at,
+                        ai_classified, ai_track, ai_reason, ai_suggested_pitch, classified_by)
+                       VALUES (?, 'facebook', ?, ?, ?, ?, ?, ?, ?, ?, 'new', ?, ?, ?, ?, ?, ?, ?)""",
                     (
                         item["id"],
                         item["community"],
@@ -219,10 +389,15 @@ def search_facebook_live(
                         item["intent_label"],
                         item["published_at"],
                         now_iso(),
+                        item.get("ai_classified", 0),
+                        item.get("ai_track", ""),
+                        item.get("ai_reason", ""),
+                        item.get("ai_suggested_pitch", ""),
+                        item.get("classified_by", "heuristic"),
                     ),
                 )
     items.sort(key=lambda x: x["intent_score"], reverse=True)
-    return {"items": items, "count": len(items), "query": fb_query, "error": None}
+    return {"items": items, "count": len(items), "groq_classified": groq_count, "query": fb_query, "error": None}
 
 
 def import_social_post(payload: dict[str, Any]) -> dict[str, Any]:
@@ -241,28 +416,7 @@ def import_social_post(payload: dict[str, Any]) -> dict[str, Any]:
         f"{title} {body}", settings.get("reddit_keywords", [])
     )
     post_id = f"{'rd' if platform == 'reddit' else 'fb'}_{uuid.uuid4().hex[:14]}"
-    with get_conn() as conn:
-        conn.execute(
-            """INSERT INTO social_posts
-               (id, platform, community, title, body, author, url, matched_keywords,
-                intent_score, intent_label, status, published_at, created_at)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'new', ?, ?)""",
-            (
-                post_id,
-                platform,
-                community,
-                title,
-                body,
-                author,
-                url,
-                json.dumps(matched),
-                score,
-                label,
-                now_iso(),
-                now_iso(),
-            ),
-        )
-    return {
+    item: dict[str, Any] = {
         "id": post_id,
         "platform": platform,
         "community": community,
@@ -275,6 +429,35 @@ def import_social_post(payload: dict[str, Any]) -> dict[str, Any]:
         "intent_label": label,
         "status": "new",
     }
+    _apply_ai_classification(item, min_heuristic_score=30)
+    with get_conn() as conn:
+        conn.execute(
+            """INSERT INTO social_posts
+               (id, platform, community, title, body, author, url, matched_keywords,
+                intent_score, intent_label, status, published_at, created_at,
+                ai_classified, ai_track, ai_reason, ai_suggested_pitch, classified_by)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'new', ?, ?, ?, ?, ?, ?, ?)""",
+            (
+                post_id,
+                platform,
+                community,
+                title,
+                body,
+                author,
+                url,
+                json.dumps(matched),
+                item["intent_score"],
+                item["intent_label"],
+                now_iso(),
+                now_iso(),
+                item.get("ai_classified", 0),
+                item.get("ai_track", ""),
+                item.get("ai_reason", ""),
+                item.get("ai_suggested_pitch", ""),
+                item.get("classified_by", "heuristic"),
+            ),
+        )
+    return item
 
 
 def list_social_posts(platform: str = "", status: str = "", search: str = "", limit: int = 100) -> list[dict[str, Any]]:

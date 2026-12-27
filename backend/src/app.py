@@ -269,6 +269,20 @@ def delete_social(post_id: str) -> dict[str, Any]:
     return social_search.delete_social_post(post_id)
 
 
+@app.post("/api/social/posts/{post_id}/classify")
+def classify_social_post(post_id: str) -> dict[str, Any]:
+    try:
+        return social_search.classify_stored_social_post(post_id)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@app.post("/api/social/classify-pending")
+def classify_pending_social(payload: dict[str, Any] | None = None) -> dict[str, Any]:
+    limit = int((payload or {}).get("limit", 12))
+    return social_search.classify_pending_social_posts(limit=limit)
+
+
 # --- Enrichment, Website Crawler & Google Maps Discovery ---
 @app.post("/api/enrichment/crawl")
 def crawl_website(payload: dict[str, Any]) -> dict[str, Any]:
