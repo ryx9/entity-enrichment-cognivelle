@@ -273,6 +273,44 @@ def add_followup(business_id: int, payload: dict[str, Any]) -> dict[str, Any]:
         return dict(conn.execute("SELECT * FROM followups WHERE id = ?", (cur.lastrowid,)).fetchone())
 
 
+def list_all_followups(status: str = "") -> list[dict[str, Any]]:
+    where = "WHERE f.status = ?" if status else ""
+    params = (status,) if status else ()
+    with get_conn() as conn:
+        rows = conn.execute(
+            f"""SELECT f.*, b.name AS business_name, b.email AS business_email, b.phone AS business_phone
+                FROM followups f
+                LEFT JOIN businesses b ON b.id = f.business_id
+                {where}
+                ORDER BY (f.status = 'pending') DESC, COALESCE(f.scheduled_at, f.created_at) ASC
+                LIMIT 200""",
+            params,
+        ).fetchall()
+    return [dict(r) for r in rows]
+
+
+def update_followup(followup_id: int, patch: dict[str, Any]) -> dict[str, Any]:
+    with get_conn() as conn:
+        row = conn.execute("SELECT * FROM followups WHERE id = ?", (followup_id,)).fetchone()
+        if not row:
+            raise KeyError("Follow-up not found")
+        status = patch.get("status", row["status"])
+        notes = patch.get("notes", row["notes"])
+        scheduled_at = patch.get("scheduled_at", row["scheduled_at"])
+        completed_at = now_iso() if status == "completed" and not row["completed_at"] else row["completed_at"]
+        conn.execute(
+            "UPDATE followups SET status = ?, notes = ?, scheduled_at = ?, completed_at = ? WHERE id = ?",
+            (status, notes, scheduled_at, completed_at, followup_id),
+        )
+        return dict(conn.execute("SELECT * FROM followups WHERE id = ?", (followup_id,)).fetchone())
+
+
+def delete_followup(followup_id: int) -> dict[str, Any]:
+    with get_conn() as conn:
+        conn.execute("DELETE FROM followups WHERE id = ?", (followup_id,))
+    return {"deleted": followup_id}
+
+
 def list_team_members() -> list[dict[str, Any]]:
     with get_conn() as conn:
         rows = conn.execute(

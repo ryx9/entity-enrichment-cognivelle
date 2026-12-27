@@ -204,3 +204,23 @@ def save_cv_profile(role_type: str, data: dict[str, Any]) -> dict[str, Any]:
         if prof["role_type"] == role_type:
             return prof
     raise RuntimeError("Failed to reload saved CV profile")
+
+
+def save_cv_pdf(role_type: str, content: bytes) -> dict[str, Any]:
+    if role_type not in ("ai_ml", "web", "general"):
+        raise ValueError("role_type must be ai_ml, web, or general")
+    if not content.startswith(b"%PDF"):
+        raise ValueError("Uploaded file must be a valid PDF")
+    CVS_DIR.mkdir(parents=True, exist_ok=True)
+    pdf_path = CVS_DIR / f"{role_type}.pdf"
+    pdf_path.write_bytes(content)
+    return {"role_type": role_type, "pdf_path": str(pdf_path), "size_bytes": len(content)}
+
+
+def get_cv_pdf_path(role_type: str) -> Path:
+    if role_type not in ("ai_ml", "web", "general"):
+        raise ValueError("role_type must be ai_ml, web, or general")
+    pdf_path = CVS_DIR / f"{role_type}.pdf"
+    if not pdf_path.exists():
+        raise FileNotFoundError(f"No PDF uploaded for {role_type}")
+    return pdf_path

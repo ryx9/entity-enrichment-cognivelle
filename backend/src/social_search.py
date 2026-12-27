@@ -358,3 +358,9 @@ def route_social_post(post_id: str, target: str) -> dict[str, Any]:
             )
         return {"routed_to": "dismiss"}
     raise ValueError("target must be 'client', 'job', or 'dismiss'")
+
+
+def delete_social_post(post_id: str) -> dict[str, Any]:
+    with get_conn() as conn:
+        conn.execute("DELETE FROM social_posts WHERE id = ?", (post_id,))
+    return {"deleted": post_id}

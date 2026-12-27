@@ -343,6 +343,23 @@ def create_manual_job_lead(payload: dict[str, Any]) -> dict[str, Any]:
     lead_id = str(uuid.uuid4())
     domain = _domain_from_url(source_link)
     with get_conn() as conn:
+        if (
+            not owner_member_id
+            and settings.get("workspace_mode") == "team"
+            and settings.get("auto_assign_team", True)
+        ):
+            rr = conn.execute(
+                """SELECT id FROM team_members
+                   WHERE is_active = 1
+                   ORDER BY COALESCE(assigned_count, 0) ASC, COALESCE(last_assigned_at, '') ASC, id ASC
+                   LIMIT 1"""
+            ).fetchone()
+            if rr:
+                owner_member_id = rr["id"]
+                conn.execute(
+                    "UPDATE team_members SET assigned_count = COALESCE(assigned_count, 0) + 1, last_assigned_at = ? WHERE id = ?",
+                    (now_iso(), owner_member_id),
+                )
         conn.execute(
             """INSERT INTO oa_leads
                (id, domain, company, role, source, hash, status, fit, cv, owner_member_id,
@@ -619,4 +636,116 @@ def draft_job_email(lead_id: str, custom_note: str = "") -> dict[str, Any]:
         "recipient": lead.get("contact_email") or "",
         "cv": cv_type,
         "status": "Pending review",
+        "engine": "template",
+    }
+
+
+def draft_job_email_smart(lead_id: str, custom_note: str = "", use_ai: bool = True) -> dict[str, Any]:
+    """Use Groq when configured & requested; gracefully fall back to CV template."""
+    if not use_ai:
+        return draft_job_email(lead_id, custom_note=custom_note)
+    try:
+        from .agent_chat import _find_groq_key
+
+        api_key = _find_groq_key()
+        if not api_key:
+            return draft_job_email(lead_id, custom_note=custom_note)
+
+        from groq import Groq
+
+        lead = get_job_lead(lead_id)
+        settings = get_workspace_settings()
+        cv_type = lead.get("cv") or "general"
+        profiles = {p["role_type"]: p["profile"] for p in list_cv_profiles()}
+        prof = profiles.get(cv_type) or profiles.get("general") or {}
+        name = prof.get("name") or settings.get("operator_name") or "Applicant"
+        is_founder = lead.get("source") in STARTUP_SOURCES
+
+        prompt = (
+            f"Write a concise, genuine, human {'founder collaboration' if is_founder else 'remote job application'} email (max 140 words).\n"
+            f"Sender: {name}\n"
+            f"Bio: {prof.get('summary', '')}\n"
+            f"Projects: {json.dumps((prof.get('projects') or [])[:2])}\n"
+            f"Company: {lead.get('company')}\n"
+            f"Role/Context: {lead.get('role')}\n"
+            f"Extra context: {(lead.get('description') or lead.get('notes') or '')[:900]}\n"
+            f"Operator note: {custom_note}\n"
+            f"Output JSON with exact keys: subject, body. Mention attached CV. No placeholders."
+        )
+        client = Groq(api_key=api_key)
+        model = os.getenv("GROQ_MODEL", "openai/gpt-oss-120b")
+        resp = client.chat.completions.create(
+            model=model,
+            messages=[{"role": "user", "content": prompt}],
+            temperature=0.4,
+            max_tokens=450,
+            response_format={"type": "json_object"},
+        )
+        parsed = json.loads(resp.choices[0].message.content or "{}")
+        subject = str(parsed.get("subject") or "").strip()
+        body = str(parsed.get("body") or "").strip()
+        if not subject or not body:
+            return draft_job_email(lead_id, custom_note=custom_note)
+
+        with get_conn() as conn:
+            cur = conn.execute(
+                """INSERT INTO oa_emails
+                   (lead_id, subject, original_body, final_body, kind, status, recipient, cv, created_at)
+                   VALUES (?, ?, ?, ?, 'initial', 'Pending review', ?, ?, ?)""",
+                (lead_id, subject, body, body, lead.get("contact_email") or "", cv_type, now_iso()),
+            )
+            conn.execute("UPDATE oa_leads SET status = 'Draft queued' WHERE id = ?", (lead_id,))
+            draft_id = cur.lastrowid
+        return {
+            "id": draft_id,
+            "lead_id": lead_id,
+            "subject": subject,
+            "body": body,
+            "recipient": lead.get("contact_email") or "",
+            "cv": cv_type,
+            "status": "Pending review",
+            "engine": "groq",
+        }
+    except Exception:
+        return draft_job_email(lead_id, custom_note=custom_note)
+
+
+def delete_job_lead(lead_id: str) -> dict[str, Any]:
+    with get_conn() as conn:
+        conn.execute("DELETE FROM oa_leads WHERE id = ?", (lead_id,))
+    return {"deleted": lead_id}
+
+
+def batch_draft_qualified(limit: int = 10, use_ai: bool = False) -> dict[str, Any]:
+    with get_conn() as conn:
+        rows = conn.execute(
+            """SELECT id FROM oa_leads
+               WHERE status = 'Qualified'
+                 AND contact_email IS NOT NULL AND contact_email != ''
+                 AND id NOT IN (SELECT lead_id FROM oa_emails)
+               ORDER BY COALESCE(fit, 0) DESC, created_at DESC
+               LIMIT ?""",
+            (max(1, min(50, limit)),),
+        ).fetchall()
+    drafted = 0
+    for r in rows:
+        draft_job_email_smart(r["id"], use_ai=use_ai)
+        drafted += 1
+    return {"drafted": drafted}
+
+
+def run_full_cycle(include_reddit: bool = True) -> dict[str, Any]:
+    """One-click end-to-end discovery & scoring cycle."""
+    from .social_search import search_reddit_live
+
+    jobs_report = poll_sources()
+    screen_report = screen_pending_jobs(limit=100)
+    reddit_report: dict[str, Any] | None = None
+    if include_reddit:
+        reddit_report = search_reddit_live(save=True)
+    return {
+        "completed_at": now_iso(),
+        "jobs": jobs_report,
+        "screen": screen_report,
+        "reddit": {"count": reddit_report.get("count", 0), "error": reddit_report.get("error")} if reddit_report else None,
     }

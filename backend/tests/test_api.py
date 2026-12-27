@@ -160,6 +160,72 @@ class UnifiedBackendTests(unittest.TestCase):
         self.assertEqual(len(startups["items"]), 1)
         self.assertEqual(startups["items"][0]["company"], "FreshStart")
 
+    def test_enrichment_scoring_followups_and_exports(self) -> None:
+        # Business scoring & enrichment (no website -> greenfield score)
+        biz = self.client.post(
+            "/api/crm/businesses",
+            json={"name": "Bright Smile Dental Clinic", "email": "hi@brightsmile.test", "phone": "+1555123456"},
+        ).json()
+        scored = self.client.post(f"/api/crm/businesses/{biz['id']}/enrich").json()
+        self.assertGreaterEqual(scored["scoring"]["score"], 50)
+        self.assertIn("dental", scored["scoring"]["reasons"][0].lower())
+
+        # Follow-ups CRUD
+        fu = self.client.post(
+            f"/api/crm/businesses/{biz['id']}/followups",
+            json={"channel": "whatsapp", "notes": "Send demo video"},
+        ).json()
+        listed = self.client.get("/api/followups?status=pending").json()
+        self.assertEqual(len(listed), 1)
+        done = self.client.patch(f"/api/followups/{fu['id']}", json={"status": "completed"}).json()
+        self.assertEqual(done["status"], "completed")
+        self.client.delete(f"/api/followups/{fu['id']}")
+        self.assertEqual(len(self.client.get("/api/followups").json()), 0)
+
+        # Job batch draft + follow-up draft + delete
+        job = self.client.post(
+            "/api/jobs",
+            json={"company": "VectorAI", "role": "AI Engineer", "contact_email": "jobs@vector.test", "notes": "Python PyTorch RAG"},
+        ).json()
+        batch = self.client.post("/api/jobs/batch-draft", json={"limit": 5, "use_ai": False}).json()
+        self.assertEqual(batch["drafted"], 1)
+        q = self.client.get("/api/outreach/queue").json()
+        self.assertEqual(len(q["job_emails"]), 1)
+        fu_email = self.client.post(f"/api/outreach/job-emails/{q['job_emails'][0]['id']}/followup").json()
+        self.assertEqual(fu_email["kind"], "followup")
+        self.assertTrue(fu_email["subject"].lower().startswith("re:"))
+
+        # CSV export
+        csv_res = self.client.get("/api/export/jobs")
+        self.assertEqual(csv_res.status_code, 200)
+        self.assertIn("VectorAI", csv_res.text)
+
+        csv_clients = self.client.get("/api/export/clients")
+        self.assertEqual(csv_clients.status_code, 200)
+        self.assertIn("Bright Smile Dental Clinic", csv_clients.text)
+
+        # Delete job cleanly
+        self.client.delete(f"/api/jobs/{job['id']}")
+        self.assertEqual(self.client.get("/api/jobs").json()["total"], 0)
+
+    def test_live_send_gracefully_reports_unconfigured(self) -> None:
+        biz = self.client.post("/api/crm/businesses", json={"name": "NoSmtp Co", "email": "hi@nosmtp.test"}).json()
+        draft = self.client.post(
+            "/api/outreach/client-emails",
+            json={"business_id": biz["id"], "recipient": "hi@nosmtp.test", "subject": "Hello", "body": "Testing"},
+        ).json()
+        res = self.client.post(f"/api/outreach/client-emails/{draft['id']}/send")
+        # Must fail honestly when SMTP isn't configured (never fake a send)
+        self.assertIn(res.status_code, (400,))
+        self.assertIn("SMTP", res.json()["detail"])
+
+    def test_cv_pdf_validation(self) -> None:
+        bad = self.client.post(
+            "/api/profiles/ai_ml/pdf",
+            files={"file": ("not_a_pdf.txt", b"hello world", "text/plain")},
+        )
+        self.assertEqual(bad.status_code, 400)
+
 
 if __name__ == "__main__":
     unittest.main()
