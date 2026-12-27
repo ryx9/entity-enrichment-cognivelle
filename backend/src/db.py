@@ -308,6 +308,16 @@ CREATE TABLE IF NOT EXISTS social_posts (
     created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 CREATE INDEX IF NOT EXISTS idx_social_posts_platform ON social_posts(platform, status);
+
+-- End-to-end unified pipeline run telemetry
+CREATE TABLE IF NOT EXISTS pipeline_runs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    started_at TEXT NOT NULL,
+    finished_at TEXT,
+    duration_ms INTEGER DEFAULT 0,
+    status TEXT NOT NULL DEFAULT 'running',
+    summary_json TEXT NOT NULL DEFAULT '{}'
+);
 """
 
 # Extra columns added safely to businesses if missing (matching contact_store migrations)

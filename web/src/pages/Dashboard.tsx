@@ -27,15 +27,32 @@ export function Dashboard({
   notify?: (kind: "success" | "error" | "info", text: string) => void;
 }) {
   const [runningCycle, setRunningCycle] = useState(false);
+  const [lastPipeline, setLastPipeline] = useState<{
+    status: string;
+    duration_ms: number;
+    stages: Record<string, Record<string, unknown>>;
+    errors: string[];
+  } | null>(null);
 
   const handleRunCycle = async () => {
     setRunningCycle(true);
     try {
-      const res = await api.runFullCycle(true);
-      const addedJobs = Object.values(res.jobs.results).reduce((acc, v) => acc + (Number(v.new) || 0), 0);
+      const res = await api.runUnifiedPipeline({
+        poll_jobs: true,
+        screen_jobs: true,
+        auto_draft: true,
+        auto_draft_limit: 10,
+        include_reddit: true,
+        include_facebook: true,
+      });
+      setLastPipeline(res);
+      const addedJobs = Number(res.stages.poll_jobs?.new_leads || 0);
+      const screened = Number(res.stages.screen_and_classify?.screened || 0);
+      const drafted = Number(res.stages.auto_draft?.drafted || 0);
+      const rd = Number(res.stages.reddit?.fetched || 0);
       notify?.(
-        "success",
-        `Cycle done — ${addedJobs} new jobs, ${res.screen.screened} scored, ${res.reddit?.count || 0} Reddit posts`,
+        res.status === "failed" ? "error" : "success",
+        `Pipeline (${res.status}) in ${(res.duration_ms / 1000).toFixed(1)}s — ${addedJobs} new jobs, ${screened} screened, ${drafted} drafted, ${rd} Reddit`,
       );
       onRefresh?.();
     } catch (e) {
@@ -184,9 +201,29 @@ export function Dashboard({
               className="btn-primary text-xs py-1.5 px-3"
             >
               <Play className={`h-3 w-3 ${runningCycle ? "animate-pulse" : ""}`} />
-              {runningCycle ? "Running Cycle…" : "Run Full Cycle"}
+              {runningCycle ? "Running 6-Stage Pipeline…" : "Run 6-Stage Pipeline"}
             </button>
           </div>
+          {lastPipeline && (
+            <div className="mb-4 rounded-lg border border-zinc-800 bg-zinc-950/70 p-3 text-[11px] space-y-2">
+              <div className="flex items-center justify-between">
+                <span className="font-medium text-zinc-200">Last Pipeline Run</span>
+                <span className="text-zinc-500 tabular-nums">
+                  {lastPipeline.status.toUpperCase()} · {(lastPipeline.duration_ms / 1000).toFixed(1)}s
+                </span>
+              </div>
+              <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
+                {Object.entries(lastPipeline.stages).map(([name, st]) => (
+                  <div key={name} className="rounded border border-zinc-800/80 bg-zinc-900/60 px-2 py-1.5">
+                    <div className="text-zinc-500 truncate">{name.replace(/_/g, " ")}</div>
+                    <div className={`font-medium ${st.ok ? "text-emerald-400" : "text-amber-400"}`}>
+                      {st.new_leads !== undefined ? `+${st.new_leads}` : st.screened !== undefined ? `${st.screened} scored` : st.drafted !== undefined ? `${st.drafted} drafted` : st.fetched !== undefined ? `${st.fetched} posts` : st.skipped ? "skipped" : st.ok ? "ok" : "error"}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
             <button onClick={() => onNavigate("jobs")} className="btn-secondary justify-start text-xs py-2.5">
               <Briefcase className="h-3.5 w-3.5 text-indigo-400" /> Poll Jobs

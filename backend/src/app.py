@@ -25,6 +25,7 @@ from . import (
     jobs,
     legacy_import,
     outreach,
+    pipeline,
     scheduler,
     services,
     settings,
@@ -222,6 +223,32 @@ def batch_draft_jobs(payload: dict[str, Any] | None = None) -> dict[str, Any]:
 def run_cycle(payload: dict[str, Any] | None = None) -> dict[str, Any]:
     include_reddit = bool((payload or {}).get("include_reddit", True))
     return jobs.run_full_cycle(include_reddit=include_reddit)
+
+
+@app.post("/api/pipeline/run")
+def run_pipeline_endpoint(payload: dict[str, Any] | None = None) -> dict[str, Any]:
+    body = payload or {}
+    return pipeline.run_unified_pipeline(
+        poll_jobs=bool(body.get("poll_jobs", True)),
+        screen_jobs=bool(body.get("screen_jobs", True)),
+        auto_draft=bool(body.get("auto_draft", True)),
+        auto_draft_limit=int(body.get("auto_draft_limit", 10)),
+        include_reddit=bool(body.get("include_reddit", True)),
+        include_facebook=bool(body.get("include_facebook", True)),
+        use_ai_drafts=bool(body.get("use_ai_drafts", False)),
+    )
+
+
+@app.get("/api/pipeline/runs")
+def list_pipeline_runs_endpoint(limit: int = 15) -> list[dict[str, Any]]:
+    return pipeline.list_pipeline_runs(limit=limit)
+
+
+@app.post("/api/db/reset")
+def reset_db_endpoint(payload: dict[str, Any] | None = None) -> dict[str, Any]:
+    if not (payload or {}).get("confirm"):
+        raise HTTPException(status_code=400, detail="Pass {\"confirm\": true} to wipe all leads and jobs.")
+    return {"cleared": pipeline.reset_database_data()}
 
 
 # --- Startups & Founder Discovery ---

@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useState } from "react";
-import { Database, Play, Square, Download, RefreshCw } from "lucide-react";
+import { Database, Play, Square, Download, RefreshCw, Trash2 } from "lucide-react";
 import { api } from "../api";
 import { StatusBadge } from "../components/Badges";
 
@@ -69,8 +69,33 @@ export function SystemPage({
     }
   };
 
+  const handleReset = async () => {
+    try {
+      await api.resetDatabase();
+      notify("success", "Database wiped clean — ready for a fresh start");
+      onStatsChange();
+    } catch (e) {
+      notify("error", (e as Error).message);
+    }
+  };
+
   return (
     <div className="space-y-6 max-w-5xl">
+      {/* Clean Slate Reset */}
+      <div className="card p-5 flex flex-wrap items-center justify-between gap-3 border-rose-500/20">
+        <div>
+          <h2 className="text-sm font-semibold text-zinc-100 flex items-center gap-2">
+            <Trash2 className="h-4 w-4 text-rose-400" /> Clean Slate Database Reset
+          </h2>
+          <p className="text-xs text-zinc-500 mt-1">
+            Wipes all jobs, leads, clients, social posts, drafts, follow-ups, and pipeline history. Keeps your settings & CV profiles intact.
+          </p>
+        </div>
+        <button onClick={handleReset} className="btn-danger text-xs shrink-0">
+          <Trash2 className="h-3.5 w-3.5" /> Reset All Data
+        </button>
+      </div>
+
       {/* Legacy outreach.db importer */}
       <div className="card p-5 space-y-4">
         <div className="flex flex-wrap items-start justify-between gap-3">

@@ -369,6 +369,42 @@ class UnifiedBackendTests(unittest.TestCase):
         self.assertIn("reddit", data)
         self.assertIn("facebook", data)
 
+    def test_unified_pipeline_and_safe_reset(self) -> None:
+        # Seed a qualified job and verify pipeline screens + auto-drafts + records telemetry
+        self.client.post(
+            "/api/jobs",
+            json={
+                "company": "PipeCo",
+                "role": "Junior ML Engineer",
+                "contact_email": "hiring@pipeco.test",
+                "location": "Remote",
+                "notes": "Python, PyTorch, RAG",
+            },
+        )
+        run = self.client.post(
+            "/api/pipeline/run",
+            json={
+                "poll_jobs": False,
+                "screen_jobs": True,
+                "auto_draft": True,
+                "include_reddit": False,
+                "include_facebook": False,
+            },
+        ).json()
+        self.assertEqual(run["status"], "ok")
+        self.assertEqual(run["stages"]["auto_draft"]["drafted"], 1)
+
+        runs = self.client.get("/api/pipeline/runs").json()
+        self.assertEqual(len(runs), 1)
+
+        # Reset requires confirm=true
+        denied = self.client.post("/api/db/reset", json={})
+        self.assertEqual(denied.status_code, 400)
+
+        wiped = self.client.post("/api/db/reset", json={"confirm": True}).json()
+        self.assertGreaterEqual(wiped["cleared"]["oa_leads"], 1)
+        self.assertEqual(self.client.get("/api/jobs").json()["total"], 0)
+
 
 if __name__ == "__main__":
     unittest.main()

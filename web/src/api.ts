@@ -96,6 +96,26 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ include_reddit: includeReddit }),
     }),
+  runUnifiedPipeline: (opts?: Record<string, unknown>) =>
+    req<{
+      id: number;
+      status: string;
+      duration_ms: number;
+      stages: Record<string, Record<string, unknown>>;
+      errors: string[];
+    }>("/api/pipeline/run", {
+      method: "POST",
+      body: JSON.stringify(opts || {}),
+    }),
+  getPipelineRuns: () =>
+    req<{ id: number; started_at: string; finished_at: string | null; duration_ms: number; status: string; summary: { stages?: Record<string, Record<string, unknown>>; errors?: string[] } }[]>(
+      "/api/pipeline/runs",
+    ),
+  resetDatabase: () =>
+    req<{ cleared: Record<string, number> }>("/api/db/reset", {
+      method: "POST",
+      body: JSON.stringify({ confirm: true }),
+    }),
 
   getStartups: (bucket = "", search = "") => {
     const qs = new URLSearchParams();
